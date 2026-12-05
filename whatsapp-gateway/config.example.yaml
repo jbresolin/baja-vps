@@ -1,0 +1,32 @@
+# WhatsApp gateway config for this VPS: which services use the Baja Bot
+# account and which messages go to which. setup.sh installs this file as
+# /srv/whatsapp-gateway/config/config.yaml (mode 600) if none is there yet.
+# README §7.
+#
+# Replace both REPLACE_ME values (the gateway refuses to start with one
+# left). Generate each with `openssl rand -hex 24`. After any edit:
+#   docker compose restart whatsapp-gateway && docker compose logs --tail 20 whatsapp-gateway
+#
+# Every key, the route conditions and how a second service is added are
+# explained in the gateway's own example:
+# https://github.com/jbresolin/bajabot/blob/main/gateway/config.example.yaml
+
+services:
+  - name: video-pipeline
+    # The pipeline's orchestrator on baja-edge. It receives Evolution's
+    # webhook body unchanged.
+    forward_url: http://bvp-orchestrator:8000/intake/evolution-webhook
+    # = BVP_WEBHOOK_SECRET in the pipeline's .env (sent as X-Webhook-Secret).
+    forward_secret: REPLACE_ME
+    # = BVP_WHATSAPP_GATEWAY_TOKEN in the pipeline's .env.
+    token: REPLACE_ME
+    # Down until the pipeline's up.sh says otherwise; its down.sh sets it
+    # down again. A down service gets nothing and nothing is kept for it.
+    state: down
+
+# First match wins. Today: everything goes to the video pipeline.
+routes:
+  - name: everything-to-video-pipeline
+    service: video-pipeline
+
+delivery_log_keep_days: 7

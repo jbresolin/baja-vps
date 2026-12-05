@@ -1,8 +1,9 @@
-# Baja staging VPS: base stack (Caddy + Evolution)
+# Baja staging VPS: base stack (Caddy + Evolution + WhatsApp gateway)
 
 The **always-on** layer of the Baja staging VPS (Ubuntu, 2 vCPU, 4 GB RAM,
-70 GB disk). It owns the ports, TLS and the WhatsApp gateway. Everything
-else plugs into it:
+70 GB disk). It owns the ports, TLS and the Baja Bot WhatsApp account
+(Evolution, and the WhatsApp gateway that passes its messages on).
+Everything else plugs into it:
 
 * **Scoring app staging**: `tiagomartines11/baja-sae-brasil-online`,
   `baja-infra/docker-compose.yml`, nginx container `baja-nginx`.
@@ -14,13 +15,14 @@ Copy-paste runbook. You run every command yourself, as root on the VPS
 
 | File | What it is |
 | --- | --- |
-| `docker-compose.yml` | Caddy (custom build), Evolution API v2.3.7, its Postgres and Redis |
+| `docker-compose.yml` | Caddy (custom build), Evolution API v2.3.7, its Postgres and Redis, the WhatsApp gateway |
 | `caddy/Dockerfile` | Caddy 2.11.7 + `caddy-dns/cloudflare` v0.2.4 (DNS-01 for staging) |
 | `caddy/cloudflare-ips.env` | Cloudflare's IP ranges: `trusted_proxies` and the staging gate. `caddy/refresh-cloudflare-ips.sh` refreshes it (§5.3) |
-| `Caddyfile` | Global options, shared snippets, `import /srv/caddy/conf.d/*.caddy`, the tailnet-only Evolution site |
+| `Caddyfile` | Global options, shared snippets, `import /srv/caddy/conf.d/*.caddy`, the two tailnet-only sites (Evolution, the WhatsApp gateway) |
+| `whatsapp-gateway/config.example.yaml` | The gateway's services and routes (§7); `setup.sh` installs it as `/srv/whatsapp-gateway/config/config.yaml` |
 | `conf.d/staging.caddy` | Scoring staging vhosts, Cloudflare-only → `baja-nginx:80` (installed by `setup.sh --enable-staging`) |
 | `.env.example` | Every variable, with comments. Copy to `.env` |
-| `setup.sh` | Creates `baja-edge`, the directories, fixes `.env` permissions; switches the staging vhosts |
+| `setup.sh` | Creates `baja-edge`, the directories, fixes `.env` permissions; switches the staging vhosts; points Evolution's webhook at the gateway |
 | `backup.sh`, `systemd/` | Daily Evolution backup, 14-day retention |
 | `restore.md` | Restoring a backup |
 | `smoke.sh` | Read-only health check of this stack |
@@ -28,21 +30,23 @@ Copy-paste runbook. You run every command yourself, as root on the VPS
 | `tests/` | Script tests (`python3 -m unittest discover -s tests`) |
 
 ```
-  Cloudflare (orange) │  internet (grey)                   tailnet (100.x)
-            │ 80/443   │                                :8081 │   │ :8080 (pipeline stack's own Caddy)
-   ┌────────▼──────────▼────────── VPS ───────────────────────▼───▼────┐
-   │  caddy  (publishes 80/443 and TAILSCALE_IP:8081)                   │
-   │   ├─ conf.d/staging.caddy  {BAJA_DOMAIN} + 6 subdomains,          │
-   │   │   Cloudflare-only      {FORMULA_DOMAIN} ──────► baja-nginx:80 │
-   │   ├─ conf.d/pipeline.caddy  (open, grey-cloud) ───► orchestrator  │
-   │   └─ http://:8081 (TAILSCALE_IP only) ───────────► evolution:8080 │
-   │                                                       │           │
-   │  ════════════════ baja-edge (external network) ═══════╪═════════  │
-   │                                                       │           │
-   │  evolution ── instance webhook ─► orchestrator:8000   │ evolution_db
-   │                                                       ├─ postgres │
-   │                                                       └─ redis    │
-   └───────────────────────────────────────────────────────────────────┘
+  Cloudflare (orange) │  internet (grey)              tailnet (100.x)
+            │ 80/443   │                        :8081 │  :8082 │   │ :8080 (pipeline stack's own Caddy)
+   ┌────────▼──────────▼────────── VPS ───────────────▼────────▼───▼────┐
+   │  caddy  (publishes 80/443 and TAILSCALE_IP:8081, :8082)             │
+   │   ├─ conf.d/staging.caddy  {BAJA_DOMAIN} + 6 subdomains,           │
+   │   │   Cloudflare-only      {FORMULA_DOMAIN} ──────► baja-nginx:80  │
+   │   ├─ conf.d/pipeline.caddy  (open, grey-cloud) ───► orchestrator   │
+   │   ├─ http://:8081 (TAILSCALE_IP only) ───────────► evolution:8080  │
+   │   └─ http://:8082 (TAILSCALE_IP only, status/admin) ► whatsapp-gateway:8080
+   │                                                        │           │
+   │  ════════════════ baja-edge (external network) ════════╪═════════  │
+   │                                                        │           │
+   │  evolution ── instance webhook ─► whatsapp-gateway     │ evolution_db
+   │      ▲                              │                  ├─ postgres │
+   │      └── send text / reaction ──────┤                  └─ redis    │
+   │                                     └─ by route ─► bvp-orchestrator:8000 (pipeline, in season)
+   └────────────────────────────────────────────────────────────────────┘
 ```
 
 ## Conventions (fixed; other stacks rely on them)
@@ -50,11 +54,12 @@ Copy-paste runbook. You run every command yourself, as root on the VPS
 | Thing | Value |
 | --- | --- |
 | Shared Docker network | `baja-edge`, external, created by `setup.sh`, subnet **`10.201.0.0/24`, fixed** (§2.3). All three stacks depend on it |
-| Caddy container | `caddy`. Publishes host 80, 443, 443/udp and `TAILSCALE_IP:8081`. `TAILSCALE_IP:8080` belongs to the pipeline stack's own Caddy |
+| Caddy container | `caddy`. Publishes host 80, 443, 443/udp, `TAILSCALE_IP:8081` and `TAILSCALE_IP:8082`. `TAILSCALE_IP:8080` belongs to the pipeline stack's own Caddy |
 | Site files | `/srv/caddy/conf.d/*.caddy`, one per stack |
 | Evolution | service `evolution`, port 8080, on `baja-edge` (not published) |
+| WhatsApp gateway | service `whatsapp-gateway`, port 8080, on `baja-edge` (not published). Other stacks send WhatsApp messages through it and get theirs from it (§7); nobody else talks to Evolution. Config and SQLite file under `/srv/whatsapp-gateway/` |
 | Scoring staging nginx | `baja-nginx:80` on `baja-edge` |
-| Tailnet ports | 8081 = Evolution API/Manager (this stack); 8080 = pipeline worker API (published by the pipeline stack, only while it is up) |
+| Tailnet ports | 8081 = Evolution API/Manager, 8082 = WhatsApp gateway status/admin (both this stack); 8080 = pipeline worker API (published by the pipeline stack, only while it is up) |
 | Checkout | `/opt/baja-vps` (the systemd unit points there) |
 
 ## Key decisions
@@ -63,6 +68,14 @@ Copy-paste runbook. You run every command yourself, as root on the VPS
   only on the VPS's Tailscale IP, port 8081 (plain HTTP over WireGuard,
   same model as the pipeline's worker API). Consumers on the server talk to
   `http://evolution:8080` over `baja-edge`.
+* **The WhatsApp gateway owns the account towards everyone else.**
+  Evolution has one instance webhook, and it points at the gateway for good.
+  The gateway forwards each event, unchanged, to the service its config
+  routes it to, and sends texts and reactions for them; it and Evolution
+  are the only holders of the Evolution API key. A stack that wants
+  WhatsApp becomes a service in `/srv/whatsapp-gateway/config/config.yaml`
+  (§7). A service that is **down** gets nothing and nothing is kept for it.
+  The gateway's code is `jbresolin/bajabot`, folder `gateway/`.
 * **The WhatsApp session is spread over three stores**: Postgres
   (`"Session"` = `creds`), a Redis hash with every other Signal key, and the
   `/evolution/instances` volume. Migration and backups copy all three, and
@@ -143,8 +156,8 @@ systemctl restart systemd-journald
 ### 1.4 Firewall
 
 Docker-published ports bypass ufw. That's acceptable because only Caddy
-publishes (80/443 public; 8081 on the Tailscale IP only; the pipeline
-stack adds 8080 on the Tailscale IP while it runs). Close
+publishes (80/443 public; 8081 and 8082 on the Tailscale IP only; the
+pipeline stack adds 8080 on the Tailscale IP while it runs). Close
 everything else on the host:
 
 ```bash
@@ -177,7 +190,7 @@ All later commands run from `/opt/baja-vps`.
 ```bash
 cp .env.example .env
 chmod 600 .env
-openssl rand -hex 24      # once per secret: POSTGRES_PASSWORD
+openssl rand -hex 24      # once per secret: POSTGRES_PASSWORD, GATEWAY_WEBHOOK_SECRET, GATEWAY_ADMIN_TOKEN
 docker run --rm caddy:2.11.7-alpine caddy hash-password --plaintext 'manager-password'
 nano .env                 # fill in; the bcrypt hash goes in SINGLE quotes
 ```
@@ -220,6 +233,11 @@ It creates (and on re-runs only checks):
   read-only mount has a target off-season. The pipeline's own install takes
   it over (uid 10001, mode 750). An existing one is never touched;
 * `BACKUP_DIR` (root, 700);
+* `/srv/whatsapp-gateway/config` and `/srv/whatsapp-gateway/data` (uid
+  10002, the gateway image's user; mode 700), and, **only if there is none
+  yet**, `/srv/whatsapp-gateway/config/config.yaml` from
+  `whatsapp-gateway/config.example.yaml` (mode 600). It holds the gateway's
+  services and their secrets; fill it in before starting the gateway (§7.2);
 * and sets `.env` to mode 600.
 
 ---
@@ -232,6 +250,13 @@ docker compose build caddy        # caddy/Dockerfile: Caddy + Cloudflare DNS plu
 docker compose up -d caddy
 docker compose logs caddy | grep -iE 'error|certificate obtained'
 ```
+
+The WhatsApp gateway's image is `ghcr.io/jbresolin/whatsapp-gateway`. If
+that package is private, the pull needs a login first, with a GitHub token
+that has `read:packages` (the same one the pipeline's images use):
+`docker login ghcr.io -u <github user>`. The gateway starts with the rest
+(`docker compose up -d`), but only once its `config.yaml` is filled in
+(§7.2); until then its container restarts and its log says what is missing.
 
 Caddy is built here, not pulled: the staging certificates need the
 `caddy-dns/cloudflare` plugin (§5.3). The image is tagged
@@ -265,9 +290,9 @@ Then, depending on where Evolution's data comes from:
   3. From a tailnet device, open `http://<TAILSCALE_IP>:8081/manager`:
      browser prompt = `MANAGER_BASIC_AUTH_USER` and the password you hashed;
      Manager login = `EVOLUTION_API_KEY`.
-  4. Create instance **`bajabot`** (the name `EVOLUTION_INSTANCE` and the
-     pipeline's `up.sh` use), channel Baileys, leave webhooks alone. Open
-     its QR and scan with the bot's phone (WhatsApp → Linked devices).
+  4. Create instance **`bajabot`** (the name `EVOLUTION_INSTANCE` uses),
+     channel Baileys, leave webhooks alone (§7.2 sets the one webhook).
+     Open its QR and scan with the bot's phone (WhatsApp → Linked devices).
 
 When everything is up: `./smoke.sh` (§10) — the instance line should say
 `open`.
@@ -501,9 +526,9 @@ loading. **Do not open the Manager and do not click "connect"/QR.**
 
 The instance webhook came over in Postgres, still pointing at the old
 consumer. Nothing listens there any more, and Evolution would retry every
-event against it. If the pipeline's orchestrator is **already running** on
-`baja-edge`, skip this and point the webhook at it (§7.2). Otherwise disable
-it until it is:
+event against it. If the WhatsApp gateway is **already running**, skip this
+and point the webhook at it (§7.2, `./setup.sh --point-webhook-at-gateway`).
+Otherwise disable it until it is:
 
 ```bash
 curl -sS -X POST "http://$TAILSCALE_IP:8081/webhook/set/$EVOLUTION_INSTANCE" \
@@ -624,8 +649,8 @@ project's network and can't reach the new Evolution.
    Compose warns once per volume: `volume "baja_postgres_data" already
    exists but was created for project "baja" (expected "baja-base")`. That is
    expected; the existing volume is used.
-4. Deploy the pipeline's split stack (its runbook), then check the instance
-   webhook still points at `http://orchestrator:8000/…` (§7.2).
+4. Deploy the pipeline's split stack (its runbook), then set up the
+   WhatsApp gateway and point the instance webhook at it (§7.2).
 5. `./smoke.sh`. The old public `EVO_DOMAIN` site no longer exists; remove
    its DNS record.
 
@@ -813,8 +838,8 @@ again to install the updated file.
 
 ## 6. How another stack plugs in
 
-1. **Join `baja-edge`** with only the containers Caddy (or Evolution's
-   webhook) must reach:
+1. **Join `baja-edge`** with only the containers Caddy (or the WhatsApp
+   gateway) must reach:
    ```yaml
    services:
      myapp:
@@ -828,8 +853,8 @@ again to install the updated file.
    specific ones (`orchestrator`, `baja-nginx`), never `app`, `db` or
    `redis`. Evolution's own Postgres/Redis are not on `baja-edge`.
 2. **Publish no ports** of your own on 80/443. Need a tailnet port? 8080
-   (pipeline) and 8081 (Evolution) are taken; add a new one here by PR,
-   since only Caddy publishes.
+   (pipeline), 8081 (Evolution) and 8082 (WhatsApp gateway) are taken; add
+   a new one here by PR, since only Caddy publishes.
 3. **Drop one file**, `/srv/caddy/conf.d/<stack>.caddy` (the `*.caddy`
    extension matters). It may use the `(access_log)` snippet. Prefix any
    snippet you define with your stack name, because snippet names are global.
@@ -865,59 +890,231 @@ again to install the updated file.
    Caddy at its next restart. Remove a file that doesn't validate.
 5. **Static files**: Caddy only sees `/srv/pipeline` (read-only). Anything
    else needs a mount here, by PR.
-6. **Unplugging**: delete your file, reload. Do this when a stack is shut
+6. **WhatsApp**: to receive the Baja Bot's messages or send as it, become a
+   service of the WhatsApp gateway (§7.3). Never call Evolution directly
+   and never set its webhook.
+7. **Unplugging**: delete your file, reload. Do this when a stack is shut
    down for the season if its file imports things that live in that stack
    (the pipeline's file imports `/srv/pipeline/reviewers.txt`; if that file
    is missing, Caddy refuses the whole config).
 
 ---
 
-## 7. Webhook consumers
+## 7. The WhatsApp gateway and its services
 
 Evolution v2 has two webhook slots [R8][R20]:
 
 | Slot | Where it's set | Custom headers | Owner |
 | --- | --- | --- | --- |
-| **Instance webhook** | Postgres, via `POST /webhook/set/{instance}` | yes | **the video pipeline's orchestrator** |
-| **Global webhook** | env `WEBHOOK_GLOBAL_*` in `docker-compose.yml` | **no** | **free**, for one future consumer |
+| **Instance webhook** | Postgres, via `POST /webhook/set/{instance}` | yes | **the WhatsApp gateway**, permanently |
+| **Global webhook** | env `WEBHOOK_GLOBAL_*` in `docker-compose.yml` | **no** | nobody; stays off |
+
+The gateway (`whatsapp-gateway`, code in `jbresolin/bajabot`, folder
+`gateway/`; its README describes the API) takes the one webhook and passes
+each event to the **service** its config routes it to. Today there is one
+service, `video-pipeline`, and one route, "everything goes to it". A second
+consumer is only more configuration (§7.3).
 
 ### 7.1 Rules
 
-* The instance webhook belongs to the pipeline. Don't repoint it at
-  anything else, and don't let another consumer `webhook/set` it.
-* The global slot is free (`WEBHOOK_GLOBAL_ENABLED=false`). A future
-  consumer can take it: set `WEBHOOK_GLOBAL_ENABLED`, `WEBHOOK_GLOBAL_URL`
-  and the event flags in this compose file (by PR), then
-  `docker compose up -d evolution`. It can't carry a secret header, so the
-  consumer must sit on `baja-edge` only (no public route) and accept
-  webhooks from that network only.
-* **A third consumer needs a fan-out**: a small relay on `baja-edge` that
-  takes one slot and re-posts every event to its consumers. Evolution's
-  retries then only cover the hop to the relay; the relay must do its own
-  retries per consumer.
-* Delivery is awaited with retries: 10 attempts, exponential backoff capped
-  at 300 s, about 20 minutes in total [R21]. 400/401/403/404/422 are not
-  retried.
-* **`base64` stays off** on every webhook, and S3 is off. With `base64`
+* The instance webhook points at
+  `http://whatsapp-gateway:8080/evolution/webhook` and stays there.
+  `./setup.sh --point-webhook-at-gateway` sets it (§7.2), `./smoke.sh`
+  checks it. No other stack calls `webhook/set` (the pipeline's `up.sh` and
+  `down.sh` only do so in its old direct mode, §7.2 "Going back").
+* **Nobody but the gateway talks to Evolution.** A service sends texts and
+  reactions through the gateway with its own token; the Evolution API key
+  is in this stack's `.env` only.
+* A service is **up** or **down** at the gateway. Down means its messages
+  are dropped: logged as `service_down`, never kept for later. The pipeline
+  sets itself up in its `up.sh` and down in its `down.sh`, so between events
+  the bot does not answer videos, as before.
+* A service receives Evolution's body **unchanged**, plus its own secret
+  header and `X-Gateway-*` headers. A delivery that fails is retried by the
+  gateway for about two minutes, then given up and logged. If the gateway
+  itself is down, Evolution retries the webhook (10 attempts, about 20
+  minutes [R21]), which rides out a gateway restart.
+* **`base64` stays off** on the webhook, and S3 is off. With `base64`
   Evolution loads every incoming media into memory [R22]; a 2 GB WhatsApp
-  document would OOM-kill it at its 1 GiB limit.
+  document would OOM-kill it at its 1 GiB limit. Services download media
+  from the WhatsApp CDN themselves, with the keys in the webhook body.
+* What is reachable where:
 
-### 7.2 Pointing the instance webhook at the orchestrator
+  | From | Address | What |
+  | --- | --- | --- |
+  | Containers on `baja-edge` | `http://whatsapp-gateway:8080` | everything: `/messages/text`, `/messages/reaction`, `/session`, `/services/{name}/state`, `/status` |
+  | The tailnet (and this host) | `http://<TAILSCALE_IP>:8082` | only `/status` and `/health` (no token), and `/services/{name}/state` and `/deliveries` (a token; Caddy refuses a request without an `Authorization` header). Sending messages answers 404 here |
+  | The internet | nothing | |
 
-From the pipeline's runbook. Once the orchestrator runs on `baja-edge`:
+* Where things are:
+
+  | What | Where |
+  | --- | --- |
+  | Services, routes and the services' secrets | `/srv/whatsapp-gateway/config/config.yaml` (uid 10002, mode 600). Read at start: restart the container after an edit |
+  | Delivery log (7 days, no message content), service states | `/srv/whatsapp-gateway/data/gateway.sqlite3`. Not backed up: `up.sh` sets the state again and the log is only for diagnosis |
+  | `GATEWAY_WEBHOOK_SECRET`, `GATEWAY_ADMIN_TOKEN`, the Evolution key | `/opt/baja-vps/.env` |
+
+### 7.2 Runbook: deploy the gateway and move the pipeline onto it
+
+Do it once, in this order. It needs the gateway image published (merge
+the `jbresolin/bajabot` PR first; its workflow pushes
+`ghcr.io/jbresolin/whatsapp-gateway:0.1.0`) and the pipeline release that
+knows gateway mode. No message is lost on the way if the steps are done in
+order: until step 5 Evolution keeps posting straight to the orchestrator.
+
+**1. Base stack: new files and two secrets.**
 
 ```bash
-set -a; . ./.env; set +a
-BVP_WEBHOOK_SECRET=<the pipeline's BVP_WEBHOOK_SECRET>
-curl -sS -X POST "http://$TAILSCALE_IP:8081/webhook/set/$EVOLUTION_INSTANCE" \
-  -H "apikey: $EVOLUTION_API_KEY" -H 'content-type: application/json' \
-  -d '{"webhook":{"enabled":true,"url":"http://orchestrator:8000/intake/evolution-webhook","headers":{"X-Webhook-Secret":"'"$BVP_WEBHOOK_SECRET"'"},"byEvents":false,"base64":false,"events":["MESSAGES_UPSERT","CONNECTION_UPDATE"]}}'
-curl -sS -H "apikey: $EVOLUTION_API_KEY" "http://$TAILSCALE_IP:8081/webhook/find/$EVOLUTION_INSTANCE" ; echo
+cd /opt/baja-vps
+git pull
+openssl rand -hex 24      # -> GATEWAY_WEBHOOK_SECRET
+openssl rand -hex 24      # -> GATEWAY_ADMIN_TOKEN
+nano .env                 # add both lines (see .env.example, "WhatsApp gateway")
+./setup.sh                # creates /srv/whatsapp-gateway and installs config.yaml from the example
 ```
 
-The webhook goes from Evolution to `orchestrator:8000` over `baja-edge`; it
-never leaves the host. Off-season, when the orchestrator is gone, disable it
-with the §4.7 command so Evolution doesn't retry into nothing.
+**2. The gateway's config: the pipeline as its one service.**
+
+```bash
+grep '^BVP_WEBHOOK_SECRET=' /opt/baja/infra/vps/.env      # this value -> forward_secret
+openssl rand -hex 24                                      # a new value -> token (again in step 4)
+nano /srv/whatsapp-gateway/config/config.yaml             # replace the two REPLACE_ME
+```
+
+**3. Start the gateway and its tailnet listener.**
+
+```bash
+docker compose pull whatsapp-gateway       # private package? `docker login ghcr.io -u <github user>` first (§3)
+docker compose up -d whatsapp-gateway
+docker compose up -d --force-recreate caddy    # new site and port 8082; the public sites blink for a few seconds
+docker compose logs --tail 20 whatsapp-gateway
+set -a; . ./.env; set +a
+curl -sS "http://$TAILSCALE_IP:8082/status" ; echo
+```
+
+The log must show `gateway_started`; a problem in `config.yaml` is listed
+there instead, line by line, and the container restarts until it is fixed.
+The status must show `"session":{…"state":"open"…}` (within a minute of the
+start) and the service `video-pipeline` with `"state":"down"`. Nothing has
+changed for the pipeline yet. `./smoke.sh` fails exactly one line until
+step 5: `evolution webhook: does not point at the gateway`.
+
+**4. Pipeline: gateway mode.** (Its own runbook: `infra/vps/README.md` §8.)
+
+```bash
+cd /opt/baja/infra/vps
+git pull
+set -a; . /opt/baja-vps/.env; set +a
+echo "WHATSAPP_GATEWAY_URL=http://$TAILSCALE_IP:8082"     # the third line to add below
+sudo nano .env
+```
+
+Add three lines, and **keep** the `BVP_EVOLUTION_*` and `EVOLUTION_URL`
+lines (they are what "Going back" uses):
+
+```
+BVP_WHATSAPP_GATEWAY_URL=http://whatsapp-gateway:8080
+BVP_WHATSAPP_GATEWAY_TOKEN=<the token from step 2>
+WHATSAPP_GATEWAY_URL=http://<TAILSCALE_IP>:8082
+```
+
+If the pipeline is up (in season), apply it now; off-season skip this
+command, the next `up.sh` does it:
+
+```bash
+sudo ./up.sh
+```
+
+`up.sh` recreates the orchestrator, sets the service **up** at the gateway
+(`gateway: service video-pipeline is up at the gateway`) and its smoke test
+shows three gateway rows. Videos still arrive straight from Evolution at
+this point, and the bot's replies already go through the gateway.
+
+**5. Point Evolution's webhook at the gateway.**
+
+```bash
+cd /opt/baja-vps
+./setup.sh --point-webhook-at-gateway
+./smoke.sh
+```
+
+`smoke.sh` must pass every line, among them `gateway /status: WhatsApp
+session open` and `evolution webhook: enabled,
+http://whatsapp-gateway:8080/evolution/webhook`.
+
+**6. Verify with a test video** (pipeline up). From a phone, send a short
+video **as a document** to the Baja Bot number. Then:
+
+```bash
+cd /opt/baja-vps
+set -a; . ./.env; set +a
+curl -sS -H "Authorization: Bearer $GATEWAY_ADMIN_TOKEN" "http://$TAILSCALE_IP:8082/deliveries?limit=5" ; echo
+docker compose logs --since 5m whatsapp-gateway | grep -E 'delivery_|reaction_|text_'
+```
+
+* On the phone: the video gets its ✅ reaction.
+* `/deliveries`: the newest row has `"outcome":"delivered"`,
+  `"service":"video-pipeline"`, `"message_kind":"document"`, `"attempts":1`.
+* The log: `delivery_succeeded`, then `reaction_sent` (the ✅ going back out
+  through the gateway).
+* The review UI: the video is in the queue; Admin → Configurações →
+  Situação says `WhatsApp (pelo gateway, …) Conectado` and `Recebendo
+  mensagens · última mensagem entregue: há … min`.
+
+Send one text too: its row has `"message_kind":"text"` and it shows up on
+the video's page as the sender's message.
+
+**Going back** (the pipeline's direct mode still works for one release):
+
+```bash
+cd /opt/baja/infra/vps
+sudo nano .env        # put a # in front of the three lines added in step 4
+sudo ./up.sh          # direct mode: recreates the orchestrator and points Evolution's webhook back at it
+```
+
+`up.sh` says `webhook: updating: url is 'http://whatsapp-gateway:8080/evolution/webhook', …`
+and then `webhook: now http://bvp-orchestrator:8000/intake/evolution-webhook`.
+From then on the gateway receives nothing; it can keep running. This
+stack's `./smoke.sh` fails the `evolution webhook` line for as long as the
+pipeline is in direct mode. To return to the gateway: remove the three `#`,
+`sudo ./up.sh`, then step 5 again.
+
+### 7.3 Day to day
+
+```bash
+cd /opt/baja-vps
+set -a; . ./.env; set +a
+curl -sS "http://$TAILSCALE_IP:8082/status" ; echo
+curl -sS -H "Authorization: Bearer $GATEWAY_ADMIN_TOKEN" "http://$TAILSCALE_IP:8082/deliveries?limit=20" ; echo
+docker compose logs --since 1h whatsapp-gateway
+```
+
+* `/status`: the WhatsApp session (`open`, `connecting`, `close`, or
+  `unknown` when Evolution could not be asked) and since when; per service
+  its state, where it forwards to, the last successful delivery and the
+  last delivery of any outcome. The session is asked from Evolution once a
+  minute. A change is logged as `whatsapp_session_state_changed` (warning).
+  There is no alert yet.
+* `/deliveries` outcomes: `delivered`, `pending` (waiting to retry),
+  `failed` (gave up; `last_error` says why), `service_down`, `no_route`,
+  `abandoned` (the gateway restarted while a retry was waiting).
+* **Changing the config**: `nano /srv/whatsapp-gateway/config/config.yaml`,
+  then `docker compose restart whatsapp-gateway && docker compose logs
+  --tail 20 whatsapp-gateway`. A bad file is refused with every problem
+  listed; the old process is already gone by then, so fix it at once
+  (Evolution retries its webhook meanwhile).
+* **A second service** (for example the coordination bot): give its
+  container a name on `baja-edge` (§6), then add it to `config.yaml`: a
+  `services` entry (name, `forward_url`, `forward_secret`, `token`) and
+  routes that say which messages are its own, above the catch-all. The
+  gateway's `config.example.yaml` in `jbresolin/bajabot` shows one. If it
+  needs events the webhook does not send yet, add them to
+  `GATEWAY_WEBHOOK_EVENTS` in `setup.sh` (by PR) and run
+  `./setup.sh --point-webhook-at-gateway` again.
+* **Upgrading the gateway**: bump the image tag in `docker-compose.yml` (by
+  PR), then `docker compose pull whatsapp-gateway && docker compose up -d
+  whatsapp-gateway`. Service states survive (SQLite); a delivery waiting to
+  retry at that moment is lost and logged as `abandoned`.
 
 ---
 
@@ -955,14 +1152,15 @@ they contain the session keys, so the copy must be private.
 | postgres | 512 MiB | `shared_buffers=128MB`, `max_connections=50` (upstream: 1000) |
 | redis | 320 MiB | `maxmemory 160mb`, `volatile-lru`, headroom for the AOF-rewrite fork. Session keys have no TTL and are never evicted. |
 | caddy | 192 MiB | TLS + static files |
-| **Base stack total** | **2048 MiB** | always on |
+| whatsapp-gateway | 128 MiB | one Python process (about 60 MiB at rest); payloads pass through, media never does |
+| **Base stack total** | **2176 MiB** | always on |
 | pipeline: orchestrator + review-ui | 768 + 160 MiB | in season (limits from its compose) |
 | scoring staging | **no limits** in its compose | MySQL 8.4, PHP-FPM, Next.js, 2× phpBB, Redis, TTS |
 | Host | ~1.2 GiB | kernel, dockerd/containerd, tailscaled, sshd, journald, page cache |
 | Swap | 2 GiB | host only (`memswap_limit = mem_limit`) |
 
 The limits are ceilings, not usage, but base + pipeline + host already add up
-to about 4.1 GiB, so **with staging running too, the box is
+to about 4.2 GiB, so **with staging running too, the box is
 overcommitted**. Check real usage:
 
 ```bash
@@ -989,13 +1187,24 @@ An OOM kill shows as `docker inspect -f '{{.State.OOMKilled}}' <container>`
 
 Read-only. One `PASS`/`FAIL` line per check, exit code 1 if anything failed:
 
-* `postgres`, `redis`, `evolution`, `caddy` containers are `healthy`;
+* `postgres`, `redis`, `evolution`, `whatsapp-gateway`, `caddy` containers
+  are `healthy`;
 * `baja-edge` has subnet `10.201.0.0/24` and Caddy is attached to it;
 * the running Caddy has the Cloudflare DNS plugin (i.e. is the custom build);
 * Caddy answers on port 80;
-* the Evolution listener is published on `TAILSCALE_IP:8081` **only**;
+* the Evolution listener is published on `TAILSCALE_IP:8081` **only**, and
+  the gateway's on `TAILSCALE_IP:8082` **only**;
 * Evolution: 401 without `apikey`, 200 with it, and instance
   `EVOLUTION_INSTANCE` is `open`;
+* the WhatsApp gateway (§7), through `TAILSCALE_IP:8082`: `/status` answers
+  and says the session is `open` (right after a start it can say `unknown`
+  for up to a minute: run it again); each service's state is printed (a
+  `down` service is information, not a failure: the pipeline is down
+  off-season); the delivery log answers 401 without a token and 200 with
+  `GATEWAY_ADMIN_TOKEN`; sending a message from the tailnet answers 404;
+* Evolution's instance webhook is enabled and points at
+  `http://whatsapp-gateway:8080/evolution/webhook`. This line fails while
+  the pipeline runs in its old direct mode (§7.2);
 * if the staging vhosts are enabled, for each of the eight hostnames:
   * **straight to this origin** (`curl --resolve …:443:127.0.0.1`; the peer
     Caddy sees is the Docker gateway, not Cloudflare): must be **403**,
@@ -1042,6 +1251,13 @@ docker logs --since 2m baja-nginx | grep baja-smoke=manual   # on the box: first
 | Every staging visitor has the same IP in nginx logs | nginx lacks `set_real_ip_from 10.201.0.0/24` (§5.2) |
 | Evolution unreachable on 8081 from a tailnet device | `ufw allow in on tailscale0` missing; Tailscale ACL doesn't allow you to `tag:server:8081`; `docker port caddy` doesn't show `TAILSCALE_IP:8081` |
 | Evolution instance not `open` | §4.8, "If the state is not open" |
+| `whatsapp-gateway` keeps restarting | `docker compose logs --tail 30 whatsapp-gateway`: it prints `whatsapp-gateway cannot start:` and every problem. Usual ones: a `REPLACE_ME` left in `/srv/whatsapp-gateway/config/config.yaml`, `GATEWAY_WEBHOOK_SECRET` / `GATEWAY_ADMIN_TOKEN` missing in `.env`, the config not readable by uid 10002 (`./setup.sh` again) |
+| Videos get no answer; `/deliveries` shows `service_down` | The pipeline is down at the gateway: its `sudo ./up.sh` (or it is off-season, and that is intended) |
+| `/deliveries` shows `failed` with HTTP 401 | The service's `forward_secret` in `config.yaml` is not the pipeline's `BVP_WEBHOOK_SECRET` |
+| `/deliveries` shows `failed`/`pending` with `connection refused` | The orchestrator is not running, or not on `baja-edge` as `bvp-orchestrator` |
+| `/deliveries` is empty although messages are sent | Evolution's webhook does not point at the gateway (`./smoke.sh`; §7.2 step 5), or Evolution's secret differs: `docker compose logs evolution \| grep -i webhook` shows 401s. `./setup.sh --point-webhook-at-gateway` sets both again |
+| The pipeline's `up.sh`: `the gateway refused the token` | `BVP_WHATSAPP_GATEWAY_TOKEN` in the pipeline's `.env` is not the service's `token` in `config.yaml` |
+| Gateway unreachable on 8082 from a tailnet device | Caddy was not recreated after the pull (`docker compose up -d --force-recreate caddy`; `docker port caddy` must show `TAILSCALE_IP:8082`) |
 | `volume … already exists but was created for project "baja"` | Expected after §4.10; harmless |
 | Evolution restarts every so often | OOM (§9): `docker inspect -f '{{.State.OOMKilled}}' $(docker compose ps -q evolution)` |
 | Backup failed | `journalctl -u baja-evolution-backup`; each step logs before it runs. Fix and `systemctl start baja-evolution-backup.service` |
@@ -1058,14 +1274,22 @@ docker logs --since 2m baja-nginx | grep baja-smoke=manual   # on the box: first
 * Before any upgrade: `systemctl start baja-evolution-backup.service` and
   check it finished.
 * **Evolution API key**: change `EVOLUTION_API_KEY` in `.env`, then
-  `docker compose up -d evolution`. The orchestrator uses the instance
-  token, so it is not affected.
+  `docker compose up -d evolution whatsapp-gateway` (the gateway holds it
+  too). The pipeline in gateway mode holds no Evolution key at all.
+* **Gateway webhook secret**: change `GATEWAY_WEBHOOK_SECRET` in `.env`,
+  `docker compose up -d whatsapp-gateway`, then
+  `./setup.sh --point-webhook-at-gateway` so Evolution sends the new one.
+* **Gateway admin token**: change `GATEWAY_ADMIN_TOKEN` in `.env`, then
+  `docker compose up -d whatsapp-gateway`.
+* **A service's token or forward secret**: edit
+  `/srv/whatsapp-gateway/config/config.yaml` and the service's own setting
+  (the pipeline: `BVP_WHATSAPP_GATEWAY_TOKEN` / `BVP_WEBHOOK_SECRET`), then
+  `docker compose restart whatsapp-gateway` and the pipeline's `sudo ./up.sh`.
 * **Manager password**: new hash in `MANAGER_BASIC_AUTH_HASH`, then
   `docker compose up -d caddy`.
 * **Cloudflare API token**: create the new one (same scope, §5.3), put it in
   `CLOUDFLARE_API_TOKEN`, `docker compose up -d caddy`, check
   `./smoke.sh`, then revoke the old one at Cloudflare.
-* **Webhook secret**: the pipeline's runbook, then §7.2 again.
 
 ---
 

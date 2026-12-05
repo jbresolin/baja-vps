@@ -16,7 +16,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 FAKE_BIN = REPO / "tests" / "fake-bin"
-COPIED = ["setup.sh", "backup.sh", "smoke.sh", "lib", "conf.d", "caddy"]
+COPIED = ["setup.sh", "backup.sh", "smoke.sh", "lib", "conf.d", "caddy", "whatsapp-gateway"]
 
 # A complete, valid .env. Tests override single values.
 BASE_ENV = {
@@ -27,6 +27,9 @@ BASE_ENV = {
     "CLOUDFLARE_API_TOKEN_FORMULA": "cf-t0ken-formula",
     "EVOLUTION_API_KEY": "k3y",
     "EVOLUTION_INSTANCE": "BajaBot",
+    # Placeholders that read as fake, never real secrets.
+    "GATEWAY_WEBHOOK_SECRET": "fake-gateway-webhook-secret",
+    "GATEWAY_ADMIN_TOKEN": "fake-gateway-admin-token",
     "POSTGRES_USER": "evolution",
     "POSTGRES_DB": "evolution",
     "BACKUP_KEEP_DAYS": "14",
@@ -47,6 +50,7 @@ class ScriptTestCase(unittest.TestCase):
                 shutil.copy2(src, self.stack / name)
         self.caddy_dir = self.tmp / "srv-caddy"
         self.pipeline_dir = self.tmp / "srv-pipeline"
+        self.gateway_dir = self.tmp / "srv-whatsapp-gateway"
         self.backup_dir = self.tmp / "backups"
         self.scenario_file = self.tmp / "scenario.json"
         self.log_file = self.tmp / "calls.log"
@@ -69,6 +73,11 @@ class ScriptTestCase(unittest.TestCase):
             "STACK_DIR": str(self.stack),
             "CADDY_DIR": str(self.caddy_dir),
             "PIPELINE_DIR": str(self.pipeline_dir),
+            "GATEWAY_DIR": str(self.gateway_dir),
+            # setup.sh gives the gateway's files to the image's user (10002);
+            # an unprivileged test can only give them to itself.
+            "GATEWAY_UID": str(os.getuid()),
+            "GATEWAY_GID": str(os.getgid()),
             "BAJA_SKIP_ROOT_CHECK": "1",
             "FAKE_SCENARIO": str(self.scenario_file),
             "FAKE_LOG": str(self.log_file),

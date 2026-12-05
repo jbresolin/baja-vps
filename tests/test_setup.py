@@ -1,4 +1,5 @@
-"""setup.sh: network, directories, and switching the staging vhosts."""
+"""setup.sh: network, directories, switching the staging vhosts, and the WhatsApp gateway."""
+import json
 import stat
 
 from harness import ScriptTestCase
@@ -146,3 +147,119 @@ class StagingSwitchTest(ScriptTestCase):
         self.assertSucceeded(self.run_script("setup.sh", "--disable-staging"))
         self.assertFalse(self.installed.exists())
         self.assertTrue(any("reload" in c for c in self.calls()))
+
+
+class GatewayFilesTest(ScriptTestCase):
+    """Base setup prepares /srv/whatsapp-gateway (README §7.2)."""
+
+    def setUp(self):
+        super().setUp()
+        self.config = self.gateway_dir / "config" / "config.yaml"
+
+    def test_creates_private_folders_and_installs_the_example_config(self):
+        self.set_scenario(OTHER_NETWORKS)
+        result = self.run_script("setup.sh")
+        self.assertSucceeded(result)
+        # The config holds the services' secrets and the data folder the
+        # delivery log: both for the gateway's user only.
+        self.assertEqual(stat.S_IMODE((self.gateway_dir / "config").stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((self.gateway_dir / "data").stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
+        self.assertEqual(self.config.read_text(),
+                         (self.stack / "whatsapp-gateway/config.example.yaml").read_text())
+        # The operator is told the file still needs its secrets.
+        self.assertIn("replace its two REPLACE_ME values", result.stdout)
+
+    def test_never_touches_an_existing_config(self):
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text("services: [filled in by hand]\n")
+        self.set_scenario(OTHER_NETWORKS)
+        result = self.run_script("setup.sh")
+        self.assertSucceeded(result)
+        self.assertEqual(self.config.read_text(), "services: [filled in by hand]\n")
+        self.assertIn("left as it is", result.stdout)
+
+    def test_example_config_is_todays_single_route(self):
+        # One service (the video pipeline, down until its up.sh), one
+        # catch-all route to it, and no real secret in the repository.
+        text = (self.stack / "whatsapp-gateway/config.example.yaml").read_text()
+        self.assertEqual(text.count("- name: video-pipeline"), 1)
+        self.assertIn("forward_url: http://bvp-orchestrator:8000/intake/evolution-webhook", text)
+        self.assertIn("state: down", text)
+        self.assertIn("service: video-pipeline", text)
+        # The only REPLACE_ME values are those two (plus the comment that says so).
+        values = [line for line in text.splitlines() if line.strip().endswith(": REPLACE_ME")]
+        self.assertEqual(len(values), 2)
+        self.assertRegex(text, r"(?m)^    forward_secret: REPLACE_ME$")
+        self.assertRegex(text, r"(?m)^    token: REPLACE_ME$")
+
+
+TS = "100.64.0.7"
+GATEWAY_HEALTHY = {"url": f"http://{TS}:8082/health", "code": "200", "body": '{"status":"ok"}'}
+WEBHOOK_SET_OK = {"url": f"http://{TS}:8081/webhook/set/BajaBot", "header": "apikey: k3y",
+                  "code": "201", "body": '{"webhook":{"enabled":true}}'}
+
+
+class PointWebhookAtGatewayTest(ScriptTestCase):
+    """`setup.sh --point-webhook-at-gateway` (README §7.2)."""
+
+    def point(self, *rules):
+        self.set_scenario({"curl": list(rules)})
+        return self.run_script("setup.sh", "--point-webhook-at-gateway")
+
+    def sent_body(self):
+        bodies = [c[1] for c in self.calls() if c[0] == "curl-body"]
+        self.assertEqual(len(bodies), 1)
+        return json.loads(bodies[0])
+
+    def test_sets_the_webhook_evolution_2_3_7_validates(self):
+        result = self.point(GATEWAY_HEALTHY, WEBHOOK_SET_OK)
+        self.assertSucceeded(result)
+        self.assertEqual(self.sent_body(), {"webhook": {
+            "enabled": True,
+            "url": "http://whatsapp-gateway:8080/evolution/webhook",
+            "headers": {"X-Gateway-Webhook-Secret": "fake-gateway-webhook-secret"},
+            "byEvents": False,
+            # base64 on would buffer every 2 GB document in Evolution's RAM.
+            "base64": False,
+            "events": ["MESSAGES_UPSERT", "MESSAGES_EDITED", "MESSAGES_DELETE", "CONNECTION_UPDATE"],
+        }})
+        self.assertIn("now points at http://whatsapp-gateway:8080/evolution/webhook", result.stdout)
+
+    def test_secret_is_never_on_a_command_line(self):
+        self.assertSucceeded(self.point(GATEWAY_HEALTHY, WEBHOOK_SET_OK))
+        commands = [c for c in self.calls() if c[0] == "curl"]
+        self.assertTrue(commands)
+        for command in commands:
+            self.assertNotIn("fake-gateway-webhook-secret", " ".join(command))
+
+    def test_refuses_while_the_gateway_does_not_answer(self):
+        # Pointing Evolution at a gateway that is not running would send
+        # every message into nothing.
+        result = self.point(WEBHOOK_SET_OK)
+        self.assertFailed(result)
+        self.assertIn("the WhatsApp gateway does not answer", result.stderr)
+        self.assertFalse(any("/webhook/set/" in " ".join(c) for c in self.calls()))
+
+    def test_reports_evolution_refusing_the_change(self):
+        refused = {**WEBHOOK_SET_OK, "code": "400", "body": '{"message":["instance requires property url"]}'}
+        result = self.point(GATEWAY_HEALTHY, refused)
+        self.assertFailed(result)
+        self.assertIn("Evolution answered HTTP 400", result.stderr)
+        self.assertIn("instance requires property url", result.stderr)
+        self.assertIn("the webhook was not changed", result.stderr)
+
+    def test_refuses_the_example_secret_and_one_that_needs_escaping(self):
+        for secret, words in (("REPLACE_ME_HEX", "example value"), ('se"cret', "may hold only")):
+            with self.subTest(secret=secret):
+                self.write_env(GATEWAY_WEBHOOK_SECRET=f"'{secret}'")
+                result = self.point(GATEWAY_HEALTHY, WEBHOOK_SET_OK)
+                self.assertFailed(result)
+                self.assertIn(words, result.stderr)
+                self.assertFalse(any(c[0] == "curl-body" for c in self.calls()))
+
+    def test_missing_secret_names_the_variable(self):
+        self.write_env(GATEWAY_WEBHOOK_SECRET=None)
+        result = self.point(GATEWAY_HEALTHY, WEBHOOK_SET_OK)
+        self.assertFailed(result)
+        self.assertIn("GATEWAY_WEBHOOK_SECRET", result.stderr)
