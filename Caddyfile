@@ -3,7 +3,8 @@
 # This file holds only:
 #   - global options (ACME e-mail, which proxies may set the client IP),
 #   - shared snippets for conf.d files,
-#   - ONE site: Evolution API + Manager, tailnet only.
+#   - two tailnet-only sites: Evolution API + Manager (8081) and the
+#     WhatsApp gateway's status and admin routes (8082).
 # Every public site comes from /srv/caddy/conf.d/*.caddy, one file per stack
 # (README §6). This repo installs conf.d/staging.caddy from there.
 #
@@ -106,5 +107,40 @@ http://:8081 {
 	# Everything else (with an apikey header) goes to the API.
 	handle {
 		reverse_proxy evolution:8080
+	}
+}
+
+# -----------------------------------------------------------------------------
+# WhatsApp gateway: status and admin, tailnet ONLY (same model as 8081).
+#    The gateway answers containers on baja-edge at whatsapp-gateway:8080 and
+#    they never come through here. This listener is for people and for the
+#    scripts on the host: smoke.sh, monitoring, and the pipeline's
+#    up.sh/down.sh, which set their service's state.
+#
+#    Only four paths are let through. Sending messages (/messages/*),
+#    reading the live session (/session) and Evolution's own webhook
+#    (/evolution/webhook) are NOT reachable from the tailnet: 404 here.
+#      /status, /health        no token (no secret in them)
+#      /services/*, /deliveries a request without an Authorization header is
+#                               refused here; the gateway checks the token.
+# -----------------------------------------------------------------------------
+http://:8082 {
+	import access_log
+
+	@gateway_no_token {
+		path /services/* /deliveries
+		header !Authorization
+	}
+	handle @gateway_no_token {
+		respond "Missing Authorization header" 401
+	}
+
+	@gateway_tailnet_routes path /status /health /services/* /deliveries
+	handle @gateway_tailnet_routes {
+		reverse_proxy whatsapp-gateway:8080
+	}
+
+	handle {
+		respond "Not available on the tailnet listener" 404
 	}
 }

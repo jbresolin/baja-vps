@@ -4,19 +4,33 @@
 #   sudo ./setup.sh                    network, directories, .env permissions
 #   sudo ./setup.sh --enable-staging   install conf.d/staging.caddy, reload Caddy
 #   sudo ./setup.sh --disable-staging  remove it again, reload Caddy
+#   sudo ./setup.sh --point-webhook-at-gateway
+#                                      point Evolution's instance webhook at the
+#                                      WhatsApp gateway (once; README §7.2)
 #
 # Safe to re-run: every step checks before it changes anything.
-# README §2 (setup) and §5 (staging vhosts).
+# README §2 (setup), §5 (staging vhosts) and §7 (WhatsApp gateway).
 set -euo pipefail
 
 STACK_DIR="${STACK_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 # Overridable for tests only; the compose file hard-codes these paths.
 CADDY_DIR="${CADDY_DIR:-/srv/caddy}"
 PIPELINE_DIR="${PIPELINE_DIR:-/srv/pipeline}"
+GATEWAY_DIR="${GATEWAY_DIR:-/srv/whatsapp-gateway}"
+# The user the whatsapp-gateway image runs as. Tests run unprivileged and
+# set these to their own ids; nothing else should.
+GATEWAY_UID="${GATEWAY_UID:-10002}"
+GATEWAY_GID="${GATEWAY_GID:-10002}"
 # shellcheck source=lib/common.sh
 . "$STACK_DIR/lib/common.sh"
 
 STAGING_FILE="$CADDY_DIR/conf.d/staging.caddy"
+GATEWAY_CONFIG="$GATEWAY_DIR/config/config.yaml"
+# Where Evolution posts every event: the gateway, on baja-edge.
+GATEWAY_WEBHOOK_URL=http://whatsapp-gateway:8080/evolution/webhook
+# What the gateway's services consume today (the video pipeline: new
+# messages, a sender's edits and deletions, and session changes).
+GATEWAY_WEBHOOK_EVENTS='"MESSAGES_UPSERT","MESSAGES_EDITED","MESSAGES_DELETE","CONNECTION_UPDATE"'
 
 # a.b.c.d -> integer.
 ip4_to_int() {
@@ -125,6 +139,21 @@ ensure_dirs() {
 	log "directories ready: $CADDY_DIR/conf.d, $PIPELINE_DIR, $BACKUP_DIR"
 }
 
+# The WhatsApp gateway's folders and its config file (README §7.2). The
+# config holds the services' secrets: readable by the gateway's user only.
+# An existing config is never touched.
+ensure_gateway_files() {
+	install -d -m 755 "$GATEWAY_DIR"
+	install -d -m 700 -o "$GATEWAY_UID" -g "$GATEWAY_GID" "$GATEWAY_DIR/config" "$GATEWAY_DIR/data"
+	if [ -e "$GATEWAY_CONFIG" ]; then
+		log "$GATEWAY_CONFIG exists; left as it is"
+		return 0
+	fi
+	install -m 600 -o "$GATEWAY_UID" -g "$GATEWAY_GID" \
+		"$STACK_DIR/whatsapp-gateway/config.example.yaml" "$GATEWAY_CONFIG"
+	log "installed $GATEWAY_CONFIG from the example: replace its two REPLACE_ME values before starting whatsapp-gateway (README §7.2)"
+}
+
 caddy_running() {
 	[ "$(docker inspect -f '{{.State.Running}}' caddy 2>/dev/null)" = true ]
 }
@@ -142,6 +171,7 @@ base_setup() {
 	chmod 600 "$STACK_DIR/.env"
 	ensure_network
 	ensure_dirs
+	ensure_gateway_files
 	log "done. Next: README §3 (bring up the stack)."
 }
 
@@ -185,6 +215,48 @@ disable_staging() {
 	fi
 }
 
+# Point Evolution's instance webhook at the WhatsApp gateway, with the shared
+# secret header. Done once; from then on nobody else sets this webhook
+# (README §7). Refuses unless the gateway answers, so Evolution is never
+# pointed at nothing.
+point_webhook_at_gateway() {
+	require_vars TAILSCALE_IP EVOLUTION_API_KEY EVOLUTION_INSTANCE GATEWAY_WEBHOOK_SECRET
+	[ "$GATEWAY_WEBHOOK_SECRET" != REPLACE_ME_HEX ] ||
+		die "GATEWAY_WEBHOOK_SECRET still holds the example value (openssl rand -hex 24)"
+	# It goes into a JSON string below, so nothing that would need escaping.
+	[[ "$GATEWAY_WEBHOOK_SECRET" =~ ^[A-Za-z0-9._-]+$ ]] ||
+		die "GATEWAY_WEBHOOK_SECRET may hold only letters, digits, dot, dash and underscore (openssl rand -hex 24)"
+
+	local code request answer
+	code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://$TAILSCALE_IP:8082/health" || true)"
+	[ "$code" = 200 ] ||
+		die "the WhatsApp gateway does not answer on $TAILSCALE_IP:8082 (HTTP $code). Start it first: docker compose up -d whatsapp-gateway caddy (README §7.2)"
+
+	request="$(mktemp)"
+	answer="$(mktemp)"
+	# The body goes through a file, so the secret is never on a command line.
+	# Nested under "webhook" with byEvents/base64: what Evolution v2.3.7
+	# validates. base64 stays off (a 2 GB document would be buffered in RAM).
+	printf '{"webhook":{"enabled":true,"url":"%s","headers":{"X-Gateway-Webhook-Secret":"%s"},"byEvents":false,"base64":false,"events":[%s]}}' \
+		"$GATEWAY_WEBHOOK_URL" "$GATEWAY_WEBHOOK_SECRET" "$GATEWAY_WEBHOOK_EVENTS" >"$request"
+	code="$(curl -s -o "$answer" -w '%{http_code}' --max-time 15 -X POST \
+		-H "apikey: $EVOLUTION_API_KEY" -H 'content-type: application/json' \
+		--data-binary "@$request" \
+		"http://$TAILSCALE_IP:8081/webhook/set/$EVOLUTION_INSTANCE" || true)"
+	rm -f "$request"
+	case "$code" in
+	2??) ;;
+	*)
+		log "ERROR: Evolution answered HTTP $code to webhook/set: $(head -c 300 "$answer")" >&2
+		rm -f "$answer"
+		die "the webhook was not changed"
+		;;
+	esac
+	rm -f "$answer"
+	log "Evolution's instance webhook now points at $GATEWAY_WEBHOOK_URL"
+	log "check with ./smoke.sh; the gateway delivers to a service only while that service is up (README §7)"
+}
+
 main() {
 	require_root
 	load_env
@@ -192,7 +264,8 @@ main() {
 	"") base_setup ;;
 	--enable-staging) enable_staging ;;
 	--disable-staging) disable_staging ;;
-	*) die "usage: $0 [--enable-staging | --disable-staging]" ;;
+	--point-webhook-at-gateway) point_webhook_at_gateway ;;
+	*) die "usage: $0 [--enable-staging | --disable-staging | --point-webhook-at-gateway]" ;;
 	esac
 }
 

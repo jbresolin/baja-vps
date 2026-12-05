@@ -7,6 +7,8 @@ set -uo pipefail
 
 STACK_DIR="${STACK_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 CADDY_DIR="${CADDY_DIR:-/srv/caddy}"
+# Same value as in setup.sh: where Evolution's webhook must point.
+GATEWAY_WEBHOOK_URL=http://whatsapp-gateway:8080/evolution/webhook
 # shellcheck source=lib/common.sh
 . "$STACK_DIR/lib/common.sh"
 
@@ -34,7 +36,7 @@ http_code() {
 
 check_containers() {
 	local svc id status
-	for svc in postgres redis evolution caddy; do
+	for svc in postgres redis evolution whatsapp-gateway caddy; do
 		id="$(compose ps -q "$svc" 2>/dev/null)"
 		if [ -z "$id" ]; then
 			fail "container $svc: not created"
@@ -93,19 +95,20 @@ check_caddy_http() {
 	fi
 }
 
-# Evolution must be published on the Tailscale IP and nowhere else.
-check_evolution_binding() {
-	local bindings line ok=1
-	bindings="$(docker port caddy 8081/tcp 2>/dev/null)"
+# check_tailnet_binding <label> <port>: that Caddy port must be published
+# on the Tailscale IP and nowhere else.
+check_tailnet_binding() {
+	local label="$1" port="$2" bindings line ok=1
+	bindings="$(docker port caddy "$port/tcp" 2>/dev/null)"
 	[ -n "$bindings" ] || ok=0
 	while IFS= read -r line; do
 		[ -z "$line" ] && continue
 		[ "${line%:*}" = "$TAILSCALE_IP" ] || ok=0
 	done <<<"$bindings"
 	if [ "$ok" = 1 ]; then
-		pass "evolution listener bound to $TAILSCALE_IP only"
+		pass "$label listener bound to $TAILSCALE_IP only"
 	else
-		fail "evolution listener bindings: ${bindings:-none} (expected $TAILSCALE_IP:8081 only)"
+		fail "$label listener bindings: ${bindings:-none} (expected $TAILSCALE_IP:$port only)"
 	fi
 }
 
@@ -124,6 +127,56 @@ check_evolution_api() {
 		pass "evolution instance $EVOLUTION_INSTANCE: open"
 	else
 		fail "evolution instance $EVOLUTION_INSTANCE: ${state:-no state} (response: ${body:0:200})"
+	fi
+}
+
+# The WhatsApp gateway (README §7), through its tailnet listener:
+#  * /status answers and says the WhatsApp session is "open". The gateway
+#    asks Evolution once a minute, so right after a start it may still say
+#    "unknown" for a moment;
+#  * each service's state is printed for information. "down" is normal for
+#    a seasonal service (the pipeline off-season), so it is not a failure;
+#  * the token routes are closed without a token and open with the admin one;
+#  * sending messages is not reachable from the tailnet at all.
+check_gateway() {
+	local base="http://$TAILSCALE_IP:8082" body session state service
+	body="$(curl -s --max-time 10 "$base/status" || true)"
+	session="$(grep -o '"session":{[^}]*}' <<<"$body" | head -n1)"
+	state="$(grep -o '"state":"[a-z]*"' <<<"$session" | head -n1 | cut -d'"' -f4)"
+	if [ "$state" = open ]; then
+		pass "gateway /status: WhatsApp session open"
+	elif [ -n "$state" ]; then
+		fail "gateway /status: WhatsApp session $state (response: ${session:0:200})"
+	else
+		fail "gateway /status: no answer or no session state (response: ${body:0:200})"
+	fi
+	while IFS= read -r service; do
+		[ -z "$service" ] && continue
+		log "gateway service $(cut -d'"' -f4 <<<"$service"): $(cut -d'"' -f8 <<<"$service")"
+	done < <(grep -o '"name":"[^"]*","state":"[a-z]*"' <<<"$body")
+
+	expect_code "gateway: delivery log without a token" "$(http_code "$base/deliveries")" 401
+	expect_code "gateway: delivery log with the admin token" \
+		"$(http_code -H "Authorization: Bearer $GATEWAY_ADMIN_TOKEN" "$base/deliveries?limit=1")" 200
+	expect_code "gateway: sending is not reachable from the tailnet" \
+		"$(http_code -X POST "$base/messages/text")" 404
+}
+
+# Evolution's instance webhook must be enabled and point at the gateway:
+# otherwise messages reach nobody (or still go straight to one consumer).
+check_webhook_points_at_gateway() {
+	local body url
+	body="$(curl -s --max-time 10 -H "apikey: $EVOLUTION_API_KEY" \
+		"http://$TAILSCALE_IP:8081/webhook/find/$EVOLUTION_INSTANCE" || true)"
+	# Only the URL is ever printed: the answer also holds the webhook's
+	# secret header, which must not end up on a terminal or in a journal.
+	url="$(grep -o '"url":[[:space:]]*"[^"]*"' <<<"$body" | head -n1 | cut -d'"' -f4)"
+	if ! grep -q '"enabled":[[:space:]]*true' <<<"$body"; then
+		fail "evolution webhook: not enabled (url: ${url:-none}; ./setup.sh --point-webhook-at-gateway, README §7.2)"
+	elif [ "$url" != "$GATEWAY_WEBHOOK_URL" ]; then
+		fail "evolution webhook: does not point at the gateway (url: ${url:-none}; ./setup.sh --point-webhook-at-gateway, README §7.2)"
+	else
+		pass "evolution webhook: enabled, $GATEWAY_WEBHOOK_URL"
 	fi
 }
 
@@ -202,13 +255,16 @@ check_cf_connecting_ip() {
 
 main() {
 	load_env
-	require_vars TAILSCALE_IP EVOLUTION_API_KEY EVOLUTION_INSTANCE
+	require_vars TAILSCALE_IP EVOLUTION_API_KEY EVOLUTION_INSTANCE GATEWAY_ADMIN_TOKEN
 	check_containers
 	check_edge_network
 	check_caddy_plugin
 	check_caddy_http
-	check_evolution_binding
+	check_tailnet_binding evolution 8081
+	check_tailnet_binding gateway 8082
 	check_evolution_api
+	check_gateway
+	check_webhook_points_at_gateway
 	check_staging_vhosts
 	if [ "$FAILURES" -gt 0 ]; then
 		log "$FAILURES check(s) failed"

@@ -44,7 +44,9 @@ def main(argv):
     if cmd == "network" and args[0] == "create":
         return 0
     if cmd == "port":
-        print(scenario.get("port", ""))
+        # `docker port caddy 8081/tcp` -> "port"; any other port -> "port_<n>".
+        number = args[-1].split("/")[0]
+        print(scenario.get("port" if number == "8081" else f"port_{number}", ""))
         return 0
     if cmd == "exec" and "reload" in args:
         return scenario.get("reload_rc", 0)

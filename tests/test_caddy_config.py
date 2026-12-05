@@ -69,6 +69,69 @@ class CaddyFilesTest(ScriptTestCase):
         self.assertNotRegex(staging, r"(?m)^\s*header_up\s+-?CF-Connecting-IP")
 
 
+def site_block(caddyfile, address):
+    """The text of one site block of the Caddyfile, from its address line to its closing brace."""
+    start = caddyfile.index(f"\n{address} {{\n")
+    return caddyfile[start:caddyfile.index("\n}\n", start)]
+
+
+class GatewayListenerTest(ScriptTestCase):
+    """The WhatsApp gateway's tailnet listener (README §7.1) and its compose service."""
+
+    def setUp(self):
+        super().setUp()
+        self.site = site_block((REPO / "Caddyfile").read_text(), "http://:8082")
+        self.compose = (REPO / "docker-compose.yml").read_text()
+
+    def test_only_status_health_state_and_the_log_are_let_through(self):
+        self.assertRegex(self.site, r"\n\t@gateway_tailnet_routes path /status /health /services/\* /deliveries\n")
+        self.assertEqual(self.site.count("reverse_proxy whatsapp-gateway:8080"), 1)
+        # Everything else, sending messages included, ends at Caddy.
+        self.assertRegex(self.site, r'\n\thandle \{\n\t\trespond "Not available on the tailnet listener" 404\n\t\}')
+        for never_proxied in ("/messages", "/evolution/webhook", "/session"):
+            self.assertNotIn(never_proxied, re.sub(r"(?m)^#.*$", "", self.site))
+
+    def test_token_routes_need_an_authorization_header_at_the_edge(self):
+        self.assertRegex(
+            self.site,
+            r"\n\t@gateway_no_token \{\n\t\tpath /services/\* /deliveries\n\t\theader !Authorization\n\t\}\n",
+        )
+        # The refusal comes before the proxying block, or it would never apply.
+        self.assertLess(self.site.index("handle @gateway_no_token"),
+                        self.site.index("handle @gateway_tailnet_routes"))
+
+    def test_listener_is_published_on_the_tailscale_ip_only(self):
+        self.assertIn('      - "${TAILSCALE_IP:?set TAILSCALE_IP in .env}:8082:8082"\n', self.compose)
+        self.assertNotRegex(self.compose, r'(?m)^\s*- "8082:8082"')
+
+    def test_gateway_service_is_pinned_unpublished_and_on_the_edge_network_only(self):
+        start = self.compose.index("\n  whatsapp-gateway:\n")
+        service = self.compose[start:self.compose.index("\n  # ----", start)]
+        # A version tag, never `latest` or `main`: upgrades are deliberate.
+        self.assertRegex(service, r"\n    image: ghcr\.io/jbresolin/whatsapp-gateway:\d+\.\d+\.\d+\n")
+        self.assertNotRegex(service, r"(?m)^    ports:")
+        self.assertRegex(service, r"\n    networks:\n(?:      #.*\n)*      - edge\n")
+        self.assertNotIn("evolution_db", service)
+        # Its config (with the services' secrets) and SQLite file live under /srv.
+        self.assertIn("source: /srv/whatsapp-gateway/config\n        target: /config\n        read_only: true", service)
+        self.assertIn("source: /srv/whatsapp-gateway/data\n        target: /data", service)
+        # The Evolution key and instance are the stack's own, not a second copy.
+        self.assertIn("GATEWAY_EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}", service)
+        self.assertIn("GATEWAY_EVOLUTION_INSTANCE: ${EVOLUTION_INSTANCE}", service)
+
+    def test_webhook_address_is_the_same_everywhere(self):
+        # setup.sh sets it, smoke.sh checks it, and it must be the gateway's
+        # service name and port from the compose file.
+        line = "GATEWAY_WEBHOOK_URL=http://whatsapp-gateway:8080/evolution/webhook\n"
+        self.assertIn(line, (REPO / "setup.sh").read_text())
+        self.assertIn(line, (REPO / "smoke.sh").read_text())
+
+    def test_env_example_has_only_placeholders_for_the_gateway(self):
+        env = (REPO / ".env.example").read_text()
+        self.assertRegex(env, r"(?m)^GATEWAY_WEBHOOK_SECRET=REPLACE_ME_HEX$")
+        self.assertRegex(env, r"(?m)^GATEWAY_ADMIN_TOKEN=REPLACE_ME_HEX$")
+
+
 class RefreshCloudflareIpsTest(ScriptTestCase):
     V4 = "173.245.48.0/20\n103.21.244.0/22\n"
     V6 = "2400:cb00::/32\n"
