@@ -3,9 +3,9 @@ from harness import ScriptTestCase
 
 TS = "100.64.0.7"
 STAGING_HOSTS = [
-    "staging.test", "api.staging.test", "certificado.staging.test", "fila.staging.test",
+    "staging.test", "app.staging.test", "api.staging.test", "certificado.staging.test", "fila.staging.test",
     "juiz.staging.test", "resultados.staging.test",
-    "forum.staging.test", "forum.formula.test",
+    "forum.staging.test", "forum.formula.test", "resultados.forum.formula.test",
 ]
 
 
