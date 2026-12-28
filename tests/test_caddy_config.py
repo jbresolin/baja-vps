@@ -70,6 +70,15 @@ class CaddyFilesTest(ScriptTestCase):
         staging = (REPO / "conf.d" / "staging.caddy").read_text()
         self.assertNotRegex(staging, r"(?m)^\s*header_up\s+-?CF-Connecting-IP")
 
+    def test_both_zones_skip_the_propagation_check(self):
+        # To prove we own a hostname, Caddy writes a DNS record. Normally it
+        # then looks the record up itself before going on. The staging VPS's
+        # provider blocks that lookup, so without these two settings no new
+        # certificate is ever issued. Both site blocks need them.
+        staging = (REPO / "conf.d" / "staging.caddy").read_text()
+        self.assertEqual(len(re.findall(r"(?m)^\t\tpropagation_delay 30s$", staging)), 2)
+        self.assertEqual(len(re.findall(r"(?m)^\t\tpropagation_timeout -1$", staging)), 2)
+
 
 class RefreshCloudflareIpsTest(ScriptTestCase):
     V4 = "173.245.48.0/20\n103.21.244.0/22\n"

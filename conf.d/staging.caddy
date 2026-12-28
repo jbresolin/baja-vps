@@ -77,6 +77,12 @@
 	# the admin API serves.
 	tls {
 		dns cloudflare {env.CLOUDFLARE_API_TOKEN}
+		# This VPS provider drops outgoing port 53 except to its own resolvers,
+		# 1.1.1.1 and 8.8.8.8, so Caddy cannot ask the authoritative nameservers
+		# whether the TXT record is live. Skip that check and wait instead;
+		# Let's Encrypt still validates the record from its own servers.
+		propagation_delay 30s
+		propagation_timeout -1
 	}
 	import staging_proxy
 }
@@ -85,6 +91,12 @@
 {$FORMULA_DOMAIN}, resultados.{$FORMULA_DOMAIN} {
 	tls {
 		dns cloudflare {env.CLOUDFLARE_API_TOKEN_FORMULA}
+		# This VPS provider drops outgoing port 53 except to its own resolvers,
+		# 1.1.1.1 and 8.8.8.8, so Caddy cannot ask the authoritative nameservers
+		# whether the TXT record is live. Skip that check and wait instead;
+		# Let's Encrypt still validates the record from its own servers.
+		propagation_delay 30s
+		propagation_timeout -1
 	}
 	import staging_proxy
 }
