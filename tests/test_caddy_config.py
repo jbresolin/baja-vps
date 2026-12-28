@@ -42,15 +42,17 @@ class CaddyFilesTest(ScriptTestCase):
 
     def test_staging_hosts_match_smoke_list(self):
         # Both site blocks together must list exactly the hostnames smoke.sh
-        # probes: the Baja zone's seven, then the Formula forum.
+        # probes: the Baja zone's eight, then the Formula forum
+        # and the Formula results site.
         self.assertEqual(staging_site_hosts(), [
-            "{$BAJA_DOMAIN}", "api.{$BAJA_DOMAIN}", "certificado.{$BAJA_DOMAIN}",
+            "{$BAJA_DOMAIN}", "app.{$BAJA_DOMAIN}", "api.{$BAJA_DOMAIN}", "certificado.{$BAJA_DOMAIN}",
             "fila.{$BAJA_DOMAIN}", "juiz.{$BAJA_DOMAIN}", "resultados.{$BAJA_DOMAIN}",
-            "forum.{$BAJA_DOMAIN}", "{$FORMULA_DOMAIN}",
+            "forum.{$BAJA_DOMAIN}", "{$FORMULA_DOMAIN}", "resultados.{$FORMULA_DOMAIN}",
         ])
         smoke = (REPO / "smoke.sh").read_text()
         labels = re.search(r"for label in ([a-z ]+); do", smoke).group(1).split()
-        self.assertEqual([l + ".{$BAJA_DOMAIN}" for l in labels], staging_site_hosts()[1:-1])
+        self.assertEqual([l + ".{$BAJA_DOMAIN}" for l in labels], staging_site_hosts()[1:-2])
+        self.assertIn('echo "resultados.$FORMULA_DOMAIN"', smoke)
 
     def test_trust_and_gate_use_the_same_list(self):
         caddyfile = (REPO / "Caddyfile").read_text()
@@ -117,5 +119,5 @@ class RefreshCloudflareIpsTest(ScriptTestCase):
         self.assertEqual(tokens, ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_TOKEN_FORMULA"])
         # The Formula block is the one right before the second token.
         formula_block = text.split("dns cloudflare {env.CLOUDFLARE_API_TOKEN_FORMULA}")[0]
-        self.assertTrue(formula_block.rstrip().splitlines()[-2].startswith("{$FORMULA_DOMAIN} {"))
+        self.assertTrue(formula_block.rstrip().splitlines()[-2].startswith("{$FORMULA_DOMAIN}, "))
 

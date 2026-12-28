@@ -131,10 +131,11 @@ check_evolution_api() {
 staging_hosts() {
 	local label
 	echo "$BAJA_DOMAIN"
-	for label in api certificado fila juiz resultados forum; do
+	for label in app api certificado fila juiz resultados forum; do
 		echo "$label.$BAJA_DOMAIN"
 	done
 	echo "$FORMULA_DOMAIN"
+	echo "resultados.$FORMULA_DOMAIN"
 }
 
 # Staging vhosts are Cloudflare-only (README §5.3). Three checks:

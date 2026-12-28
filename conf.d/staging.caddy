@@ -3,6 +3,7 @@
 # Installed into /srv/caddy/conf.d by `./setup.sh --enable-staging` (README §5).
 # Every hostname the nginx templates in baja-infra/nginx/templates/ define:
 #   baja-root.conf             ${BAJA_DOMAIN}
+#   baja-web.conf              app.${BAJA_DOMAIN}
 #   baja-app-api.conf          api.${BAJA_DOMAIN}
 #   baja-app-certificado.conf  certificado.${BAJA_DOMAIN}
 #   baja-app-fila.conf         fila.${BAJA_DOMAIN}
@@ -10,6 +11,8 @@
 #   baja-app-resultados.conf   resultados.${BAJA_DOMAIN}
 #   phpbb-baja.conf            forum.${BAJA_DOMAIN}
 #   phpbb-formula.conf         ${FORMULA_DOMAIN}  (whole hostname, not a label)
+#   results-sites.conf         ${FORMULA_RESULTS_DOMAIN}, which on staging is
+#                              resultados.${FORMULA_DOMAIN}
 # No www.: no template defines it. If a template is added or renamed there,
 # update this list, and the one in smoke.sh (staging_hosts).
 #
@@ -68,7 +71,7 @@
 }
 
 # Baja zone (BAJA_DOMAIN's Cloudflare account).
-{$BAJA_DOMAIN}, api.{$BAJA_DOMAIN}, certificado.{$BAJA_DOMAIN}, fila.{$BAJA_DOMAIN}, juiz.{$BAJA_DOMAIN}, resultados.{$BAJA_DOMAIN}, forum.{$BAJA_DOMAIN} {
+{$BAJA_DOMAIN}, app.{$BAJA_DOMAIN}, api.{$BAJA_DOMAIN}, certificado.{$BAJA_DOMAIN}, fila.{$BAJA_DOMAIN}, juiz.{$BAJA_DOMAIN}, resultados.{$BAJA_DOMAIN}, forum.{$BAJA_DOMAIN} {
 	# Token: Zone:DNS:Edit + Zone:Zone:Read on the Baja zone (README §5.3).
 	# {env.*} is read at runtime, so the token never appears in the config
 	# the admin API serves.
@@ -79,7 +82,7 @@
 }
 
 # Formula zone (FORMULA_DOMAIN's Cloudflare account, a different one).
-{$FORMULA_DOMAIN} {
+{$FORMULA_DOMAIN}, resultados.{$FORMULA_DOMAIN} {
 	tls {
 		dns cloudflare {env.CLOUDFLARE_API_TOKEN_FORMULA}
 	}
