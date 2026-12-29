@@ -72,9 +72,10 @@ class CaddyFilesTest(ScriptTestCase):
 
     def test_both_zones_skip_the_propagation_check(self):
         # To prove we own a hostname, Caddy writes a DNS record. Normally it
-        # then looks the record up itself before going on. The staging VPS's
-        # provider blocks that lookup, so without these two settings no new
-        # certificate is ever issued. Both site blocks need them.
+        # then looks the record up itself before going on. Some networks block
+        # that lookup (KingHost's does, and these sites run there until they
+        # move), and then no new certificate is ever issued. With these two
+        # settings Caddy just waits instead. Both site blocks need them.
         staging = (REPO / "conf.d" / "staging.caddy").read_text()
         self.assertEqual(len(re.findall(r"(?m)^\t\tpropagation_delay 30s$", staging)), 2)
         self.assertEqual(len(re.findall(r"(?m)^\t\tpropagation_timeout -1$", staging)), 2)

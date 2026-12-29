@@ -1,4 +1,4 @@
-# Baja staging VPS: the ALWAYS-ON base stack.
+# Baja staging server: the ALWAYS-ON base stack.
 #
 # Services: Caddy (the only container that publishes ports), Evolution API
 # (WhatsApp "Baja Bot") with its Postgres and Redis, and the WhatsApp gateway
@@ -6,7 +6,7 @@
 # the account.
 # Other stacks (scoring staging, video pipeline) plug in by joining the
 # external `baja-edge` network and dropping a file in /srv/caddy/conf.d.
-# Runbook, memory budget and the plug-in contract: README.md.
+# Installing it: INSTALL.md. Memory budget and plug-in contract: README.md.
 #
 # Moved from baja-video-pipeline infra/vps (LIVESTACK-30). Images, memory
 # limits and the Postgres/Redis/Evolution settings are unchanged; only the
@@ -20,7 +20,7 @@
 # pinned below instead, so data created by the old combined stack is reused.
 name: baja-base
 
-# Cap container logs so they cannot eat the 70 GB disk (3 x 10 MB per service).
+# Cap container logs so they cannot fill the disk (3 x 10 MB per service).
 x-logging: &default-logging
   driver: json-file
   options:
@@ -231,16 +231,16 @@ services:
 
   # ---------------------------------------------------------------------------
   # WhatsApp gateway: owns the Baja Bot account towards every other stack.
-  # Evolution's one webhook points here; the gateway forwards each event,
-  # unchanged, to the service its config file routes it to (today only the
-  # video pipeline), and sends texts and reactions for them. It is the only
-  # container besides Evolution that holds the Evolution API key. README §7.
+  # Evolution's one webhook points here; the gateway forwards each event
+  # to the service its config file routes it to (the video pipeline and
+  # Bajabot), and sends messages for them. No other container on this server
+  # besides Evolution holds the Evolution API key. README §7.
   #
   # Image: built from jbresolin/bajabot, folder gateway/, by that repo's
   # GitHub Actions workflow. Pinned by version tag; bump it here on purpose.
   # ---------------------------------------------------------------------------
   whatsapp-gateway:
-    image: ghcr.io/jbresolin/whatsapp-gateway:0.1.0
+    image: ghcr.io/jbresolin/whatsapp-gateway:0.4.1
     restart: unless-stopped
     environment:
       GATEWAY_EVOLUTION_URL: http://evolution:8080
@@ -256,7 +256,7 @@ services:
       GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:-}
     volumes:
       # config.yaml (services, routes, their secrets) and the SQLite file
-      # (delivery log, service states). Folders, not single files, so an
+      # (who talks to which service, service states, delivery log). Folders, not single files, so an
       # edited config is seen after a plain restart. Created by setup.sh,
       # owned by the image's user (uid 10002).
       - type: bind
@@ -268,8 +268,8 @@ services:
         target: /data
     networks:
       # baja-edge only: it reaches evolution:8080 and the services it
-      # forwards to (bvp-orchestrator:8000), and they reach it as
-      # whatsapp-gateway:8080.
+      # forwards to (bvp-orchestrator:8000, bajabot:8080), and they reach it
+      # as whatsapp-gateway:8080.
       - edge
     # No `ports:`. Caddy publishes its status and admin routes on the tailnet.
     mem_limit: 128m
@@ -349,7 +349,7 @@ services:
     logging: *default-logging
 
 # Names pinned to what the pipeline's combined stack (project `baja`)
-# created, so a VPS that already ran it keeps its WhatsApp session and TLS
+# created, so a server that already ran it keeps its WhatsApp session and TLS
 # certificates (README §4.10). The migration and restore commands use these
 # names literally.
 volumes:
@@ -366,9 +366,10 @@ volumes:
 
 networks:
   # Shared with every stack that plugs in. Created by setup.sh with the
-  # FIXED subnet 10.201.0.0/24: staging nginx (set_real_ip_from) and the
-  # pipeline orchestrator (BVP_TRUSTED_PROXY_CIDRS) trust exactly that range
-  # as their proxy, Caddy (README §5.2). This stack never creates it.
+  # FIXED subnet 10.201.0.0/24: staging nginx (set_real_ip_from), the
+  # pipeline orchestrator (BVP_TRUSTED_PROXY_CIDRS) and Bajabot
+  # (ADMIN_TRUSTED_PROXY_CIDRS) trust exactly that range as their proxy,
+  # Caddy (README §2.3). This stack never creates it.
   edge:
     name: baja-edge
     external: true

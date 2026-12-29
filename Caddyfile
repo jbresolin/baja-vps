@@ -1,4 +1,4 @@
-# Caddy config for the Baja staging VPS (base stack).
+# Caddy config for the Baja staging server (base stack).
 #
 # This file holds only:
 #   - global options (ACME e-mail, which proxies may set the client IP),
@@ -37,6 +37,11 @@
 		# This is per listener, so it covers every site on :443, not only
 		# staging. Harmless for grey-cloud sites: their visitors are never
 		# Cloudflare addresses, so it never applies to them.
+		#
+		# The machine is behind a router (NAT), which must pass connections on
+		# with the visitor's address intact (INSTALL.md step 9). Never add the
+		# router or its network here: it does not say who the visitor is, and
+		# anybody's CF-Connecting-IP would then be believed.
 		#
 		# {$CLOUDFLARE_IPS} comes from caddy/cloudflare-ips.env, the same list
 		# staging.caddy's remote_ip gate uses (README §5.3).
