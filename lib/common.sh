@@ -6,8 +6,9 @@
 
 # The shared network every stack joins, and its subnet. FIXED, not a setting:
 # staging nginx (set_real_ip_from) and the pipeline orchestrator
-# (BVP_TRUSTED_PROXY_CIDRS) trust exactly this range as their proxy (Caddy).
-# Changing it means changing all three stacks together. README §2.3.
+# (BVP_TRUSTED_PROXY_CIDRS) and Bajabot (ADMIN_TRUSTED_PROXY_CIDRS) trust
+# exactly this range as their proxy (Caddy).
+# Changing it means changing all of them together. README §2.3.
 # shellcheck disable=SC2034  # used by the scripts that source this file
 EDGE_NETWORK=baja-edge
 # shellcheck disable=SC2034

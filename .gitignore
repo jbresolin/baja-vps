@@ -1,4 +1,4 @@
-# Real secrets live only on the VPS.
+# Real secrets live only on the server.
 .env
 caddy.env
 # Python test harness.

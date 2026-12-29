@@ -1,8 +1,9 @@
 """setup.sh: network, directories, switching the staging vhosts, and the WhatsApp gateway."""
 import json
+import re
 import stat
 
-from harness import ScriptTestCase
+from harness import REPO, ScriptTestCase
 
 CADDY_RUNNING = {"inspect": {"caddy": "true"}}
 
@@ -156,7 +157,7 @@ class GatewayFilesTest(ScriptTestCase):
         super().setUp()
         self.config = self.gateway_dir / "config" / "config.yaml"
 
-    def test_creates_private_folders_and_installs_the_example_config(self):
+    def test_creates_private_folders_and_a_config_ready_to_start(self):
         self.set_scenario(OTHER_NETWORKS)
         result = self.run_script("setup.sh")
         self.assertSucceeded(result)
@@ -165,10 +166,25 @@ class GatewayFilesTest(ScriptTestCase):
         self.assertEqual(stat.S_IMODE((self.gateway_dir / "config").stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE((self.gateway_dir / "data").stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
-        self.assertEqual(self.config.read_text(),
-                         (self.stack / "whatsapp-gateway/config.example.yaml").read_text())
-        # The operator is told the file still needs its secrets.
-        self.assertIn("replace its two REPLACE_ME values", result.stdout)
+        # The installed file is the example with two secrets made up on the
+        # spot. Putting the placeholders back must give the example again.
+        installed = self.config.read_text()
+        secrets = re.findall(r"(?m)^    (?:forward_secret|token): ([0-9a-f]{48})$", installed)
+        self.assertEqual(len(secrets), 2)
+        self.assertNotEqual(secrets[0], secrets[1])
+        for secret in secrets:
+            installed = installed.replace(secret, "REPLACE_ME")
+            # Never on the screen, nor in a call to another program.
+            self.assertNotIn(secret, result.stdout + result.stderr + self.log_file.read_text())
+        self.assertEqual(installed, (self.stack / "whatsapp-gateway/config.example.yaml").read_text())
+
+    def test_no_file_is_installed_for_a_user_the_server_does_not_have(self):
+        # The gateway's user (number 10002) exists only inside its container.
+        # On Ubuntu 26.04 `install -o 10002` stops with "invalid user", so the
+        # owner must be set with `chown`, which takes any number.
+        for name in ("setup.sh", "backup.sh", "restore.md", "INSTALL.md", "README.md"):
+            with self.subTest(file=name):
+                self.assertNotRegex((REPO / name).read_text(), r"(?m)^\s*(sudo )?install\b.* -o ")
 
     def test_never_touches_an_existing_config(self):
         self.config.parent.mkdir(parents=True)
@@ -198,6 +214,69 @@ TS = "100.64.0.7"
 GATEWAY_HEALTHY = {"url": f"http://{TS}:8082/health", "code": "200", "body": '{"status":"ok"}'}
 WEBHOOK_SET_OK = {"url": f"http://{TS}:8081/webhook/set/BajaBot", "header": "apikey: k3y",
                   "code": "201", "body": '{"webhook":{"enabled":true}}'}
+
+
+def instance_state(code, body=""):
+    """Evolution's answer when asked how the Baja Bot instance is doing."""
+    return {"url": f"http://{TS}:8081/instance/connectionState/BajaBot", "header": "apikey: k3y",
+            "code": code, "body": body}
+
+
+class CreateWhatsappInstanceTest(ScriptTestCase):
+    """`setup.sh --create-whatsapp-instance` (INSTALL.md step 6)."""
+
+    # What Evolution answers after creating one. "hash" is the instance's token.
+    CREATED = {"url": f"http://{TS}:8081/instance/create", "header": "apikey: k3y", "code": "201",
+               "body": '{"instance":{"instanceName":"BajaBot"},"hash":"fake-instance-token"}'}
+
+    def create(self, *rules):
+        self.set_scenario({"curl": list(rules)})
+        return self.run_script("setup.sh", "--create-whatsapp-instance")
+
+    def create_calls(self):
+        return [c for c in self.calls() if c[0] == "curl" and c[-1].endswith("/instance/create")]
+
+    def test_creates_an_instance_that_receives_group_messages(self):
+        result = self.create(instance_state("404"), self.CREATED)
+        self.assertSucceeded(result)
+        call = self.create_calls()[0]
+        self.assertEqual(json.loads(call[call.index("--data-binary") + 1]), {
+            "instanceName": "BajaBot",
+            "integration": "WHATSAPP-BAILEYS",
+            # The QR code is asked for on the Manager page, by whoever scans it.
+            "qrcode": False,
+            # Bajabot works in groups, so they must not be ignored.
+            "groupsIgnore": False,
+            "rejectCall": False, "alwaysOnline": False, "readMessages": False,
+            "readStatus": False, "syncFullHistory": False,
+        })
+        self.assertIn(f"open http://{TS}:8081/manager", result.stdout)
+
+    def test_the_new_instances_token_is_never_shown(self):
+        result = self.create(instance_state("404"), self.CREATED)
+        self.assertNotIn("fake-instance-token", result.stdout + result.stderr)
+
+    def test_an_existing_instance_is_left_alone(self):
+        # Running the step twice must not disturb a phone that is already paired.
+        result = self.create(instance_state("200", '{"instance":{"state":"open"}}'), self.CREATED)
+        self.assertSucceeded(result)
+        self.assertIn("already exists; left as it is", result.stdout)
+        self.assertEqual(self.create_calls(), [])
+
+    def test_creates_nothing_unless_evolution_says_the_instance_is_missing(self):
+        # "000" is curl's way of saying nobody answered; 401 is a wrong key.
+        for code in ("000", "401", "502"):
+            with self.subTest(code=code):
+                self.log_file.write_text("")
+                result = self.create(instance_state(code), self.CREATED)
+                self.assertFailed(result)
+                self.assertIn(f"HTTP {code}", result.stderr)
+                self.assertEqual(self.create_calls(), [])
+
+    def test_reports_evolution_refusing(self):
+        result = self.create(instance_state("404"), {**self.CREATED, "code": "400", "body": "Invalid integration"})
+        self.assertFailed(result)
+        self.assertIn("Evolution answered HTTP 400 to instance/create: Invalid integration", result.stderr)
 
 
 class PointWebhookAtGatewayTest(ScriptTestCase):

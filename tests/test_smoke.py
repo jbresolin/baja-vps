@@ -143,6 +143,28 @@ class SmokeTest(ScriptTestCase):
         self.assertFailed(result)
         self.assertIn("FAIL  evolution instance BajaBot: connecting", result.stdout)
 
+    def test_first_install_before_pairing_names_the_missing_step(self):
+        # Right after the first start Evolution has no instance at all. The
+        # answer below is the one Evolution 2.3.7 gives then.
+        scenario = healthy()
+        curl_rule(scenario, "/instance/connectionState/")["body"] = (
+            '{"status":404,"error":"Not Found","response":'
+            '{"message":["The \\"BajaBot\\" instance does not exist"]}}')
+        curl_rule(scenario, "/webhook/find/")["body"] = "null"
+        result = self.smoke(scenario)
+        self.assertFailed(result)
+        self.assertIn("FAIL  evolution instance BajaBot: not created yet (INSTALL.md step 6)", result.stdout)
+        self.assertIn("FAIL  evolution webhook: not enabled", result.stdout)
+
+    def test_a_server_without_any_public_site_yet_is_healthy(self):
+        # Fresh machine: no scoring app, no pipeline, no Bajabot. Caddy then
+        # does not listen on ports 80 and 443, which is not a failure.
+        scenario = healthy()
+        scenario["curl"] = [rule for rule in scenario["curl"] if rule["url"] != "http://127.0.0.1/"]
+        result = self.smoke(scenario)
+        self.assertSucceeded(result)
+        self.assertIn("no conf.d site files yet; :80 probe skipped", result.stdout)
+
     # --- The WhatsApp gateway (README §7) ---
 
     def test_healthy_gateway_lines(self):

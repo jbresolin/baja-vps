@@ -4,12 +4,16 @@
 #   sudo ./setup.sh                    network, directories, .env permissions
 #   sudo ./setup.sh --enable-staging   install conf.d/staging.caddy, reload Caddy
 #   sudo ./setup.sh --disable-staging  remove it again, reload Caddy
+#   sudo ./setup.sh --create-whatsapp-instance
+#                                      create the empty Baja Bot instance in
+#                                      Evolution, ready to be paired (once)
 #   sudo ./setup.sh --point-webhook-at-gateway
 #                                      point Evolution's instance webhook at the
-#                                      WhatsApp gateway (once; README §7.2)
+#                                      WhatsApp gateway (once)
 #
 # Safe to re-run: every step checks before it changes anything.
-# README §2 (setup), §5 (staging vhosts) and §7 (WhatsApp gateway).
+# INSTALL.md has the order for a first installation; README §2 (setup), §5
+# (staging vhosts) and §7 (WhatsApp gateway) explain.
 set -euo pipefail
 
 STACK_DIR="${STACK_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
@@ -102,7 +106,7 @@ check_subnet_free() {
 	if [ "${#clashes[@]}" -gt 0 ]; then
 		log "ERROR: $EDGE_SUBNET overlaps:" >&2
 		printf '         %s\n' "${clashes[@]}" >&2
-		die "not creating $EDGE_NETWORK. Free that range (README §2.3); it cannot be moved without changing all three stacks"
+		die "not creating $EDGE_NETWORK. Free that range (README §2.3); it cannot be moved without changing every stack that uses it"
 	fi
 }
 
@@ -139,19 +143,38 @@ ensure_dirs() {
 	log "directories ready: $CADDY_DIR/conf.d, $PIPELINE_DIR, $BACKUP_DIR"
 }
 
+# The example config with a new secret in each of its two REPLACE_ME values.
+# Both belong to the video pipeline, which is installed later and must then be
+# given the same ones (README §7.2). Done with bash alone, so that no secret is
+# ever on a command line.
+gateway_config_with_new_secrets() {
+	local config name
+	config="$(<"$STACK_DIR/whatsapp-gateway/config.example.yaml")"
+	for name in forward_secret token; do
+		[[ "$config" == *"    $name: REPLACE_ME"* ]] || die "whatsapp-gateway/config.example.yaml has no '$name: REPLACE_ME'"
+		config="${config/"    $name: REPLACE_ME"/"    $name: $(openssl rand -hex 24)"}"
+	done
+	printf '%s\n' "$config"
+}
+
 # The WhatsApp gateway's folders and its config file (README §7.2). The
 # config holds the services' secrets: readable by the gateway's user only.
 # An existing config is never touched.
 ensure_gateway_files() {
 	install -d -m 755 "$GATEWAY_DIR"
-	install -d -m 700 -o "$GATEWAY_UID" -g "$GATEWAY_GID" "$GATEWAY_DIR/config" "$GATEWAY_DIR/data"
+	# chown, not `install -o`: the user exists only inside the image, and
+	# Ubuntu 26.04's install refuses the number of a user it does not know.
+	install -d -m 700 "$GATEWAY_DIR/config" "$GATEWAY_DIR/data"
+	chown "$GATEWAY_UID:$GATEWAY_GID" "$GATEWAY_DIR/config" "$GATEWAY_DIR/data"
 	if [ -e "$GATEWAY_CONFIG" ]; then
 		log "$GATEWAY_CONFIG exists; left as it is"
 		return 0
 	fi
-	install -m 600 -o "$GATEWAY_UID" -g "$GATEWAY_GID" \
-		"$STACK_DIR/whatsapp-gateway/config.example.yaml" "$GATEWAY_CONFIG"
-	log "installed $GATEWAY_CONFIG from the example: replace its two REPLACE_ME values before starting whatsapp-gateway (README §7.2)"
+	# Mode 600 from the first byte, and in place only when whole.
+	(umask 077 && gateway_config_with_new_secrets >"$GATEWAY_CONFIG.new")
+	chown "$GATEWAY_UID:$GATEWAY_GID" "$GATEWAY_CONFIG.new"
+	mv "$GATEWAY_CONFIG.new" "$GATEWAY_CONFIG"
+	log "installed $GATEWAY_CONFIG with new secrets for the video pipeline (its installation needs them: README §7.2)"
 }
 
 caddy_running() {
@@ -172,7 +195,7 @@ base_setup() {
 	ensure_network
 	ensure_dirs
 	ensure_gateway_files
-	log "done. Next: README §3 (bring up the stack)."
+	log "done. First installation? Next is INSTALL.md step 4."
 }
 
 enable_staging() {
@@ -215,6 +238,46 @@ disable_staging() {
 	fi
 }
 
+# Create the Baja Bot's instance in Evolution, not connected to any phone yet:
+# pairing is done by a person, on the Manager page. An existing instance is
+# left alone, whatever its state.
+create_whatsapp_instance() {
+	require_vars TAILSCALE_IP EVOLUTION_API_KEY EVOLUTION_INSTANCE
+	[[ "$EVOLUTION_INSTANCE" =~ ^[A-Za-z0-9_-]+$ ]] ||
+		die "EVOLUTION_INSTANCE may hold only letters, digits, dash and underscore"
+
+	local base="http://$TAILSCALE_IP:8081" code answer
+	code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -H "apikey: $EVOLUTION_API_KEY" \
+		"$base/instance/connectionState/$EVOLUTION_INSTANCE" || true)"
+	case "$code" in
+	200)
+		log "instance $EVOLUTION_INSTANCE already exists; left as it is"
+		return 0
+		;;
+	404) ;; # Evolution answers, and knows no such instance.
+	*) die "Evolution did not answer as expected on $base (HTTP $code). Is it healthy? docker compose ps" ;;
+	esac
+
+	answer="$(mktemp)"
+	# Every setting is written out, so nothing depends on Evolution's defaults:
+	# group messages are wanted (Bajabot works in groups), and the account
+	# neither marks messages as read nor shows itself as online.
+	# "qrcode": false because a code expires within a minute: the Manager page
+	# asks for one when somebody is there to scan it.
+	code="$(curl -s -o "$answer" -w '%{http_code}' --max-time 30 -X POST \
+		-H "apikey: $EVOLUTION_API_KEY" -H 'content-type: application/json' \
+		--data-binary '{"instanceName":"'"$EVOLUTION_INSTANCE"'","integration":"WHATSAPP-BAILEYS","qrcode":false,"groupsIgnore":false,"rejectCall":false,"alwaysOnline":false,"readMessages":false,"readStatus":false,"syncFullHistory":false}' \
+		"$base/instance/create" || true)"
+	if [[ "$code" != 2?? ]]; then
+		log "ERROR: Evolution answered HTTP $code to instance/create: $(head -c 300 "$answer")" >&2
+		rm -f "$answer"
+		die "the instance was not created"
+	fi
+	# The answer holds the instance's own token, so it is not shown.
+	rm -f "$answer"
+	log "created instance $EVOLUTION_INSTANCE, not paired yet: open $base/manager and scan its QR code"
+}
+
 # Point Evolution's instance webhook at the WhatsApp gateway, with the shared
 # secret header. Done once; from then on nobody else sets this webhook
 # (README §7). Refuses unless the gateway answers, so Evolution is never
@@ -230,7 +293,7 @@ point_webhook_at_gateway() {
 	local code request answer
 	code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://$TAILSCALE_IP:8082/health" || true)"
 	[ "$code" = 200 ] ||
-		die "the WhatsApp gateway does not answer on $TAILSCALE_IP:8082 (HTTP $code). Start it first: docker compose up -d whatsapp-gateway caddy (README §7.2)"
+		die "the WhatsApp gateway does not answer on $TAILSCALE_IP:8082 (HTTP $code). Start it first: docker compose up -d whatsapp-gateway caddy"
 
 	request="$(mktemp)"
 	answer="$(mktemp)"
@@ -264,8 +327,9 @@ main() {
 	"") base_setup ;;
 	--enable-staging) enable_staging ;;
 	--disable-staging) disable_staging ;;
+	--create-whatsapp-instance) create_whatsapp_instance ;;
 	--point-webhook-at-gateway) point_webhook_at_gateway ;;
-	*) die "usage: $0 [--enable-staging | --disable-staging | --point-webhook-at-gateway]" ;;
+	*) die "usage: $0 [--enable-staging | --disable-staging | --create-whatsapp-instance | --point-webhook-at-gateway]" ;;
 	esac
 }
 

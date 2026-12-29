@@ -1,10 +1,11 @@
-# WhatsApp gateway config for this VPS: which services use the Baja Bot
+# WhatsApp gateway config for this server: which services use the Baja Bot
 # account and which messages go to which. setup.sh installs this file as
 # /srv/whatsapp-gateway/config/config.yaml (mode 600) if none is there yet.
 # README §7.
 #
-# Replace both REPLACE_ME values (the gateway refuses to start with one
-# left). Generate each with `openssl rand -hex 24`. After any edit:
+# setup.sh puts a new random secret in place of each REPLACE_ME (the gateway
+# refuses to start with one left). The video pipeline must be given the same
+# two when it is installed; until then it is simply "down". After any edit:
 #   docker compose restart whatsapp-gateway && docker compose logs --tail 20 whatsapp-gateway
 #
 # Every key, the route conditions and how a second service is added are
@@ -24,7 +25,8 @@ services:
     # down again. A down service gets nothing and nothing is kept for it.
     state: down
 
-# First match wins. Today: everything goes to the video pipeline.
+# First match wins. Until another service is added (Bajabot's installation adds
+# itself), everything goes to the video pipeline.
 routes:
   - name: everything-to-video-pipeline
     service: video-pipeline

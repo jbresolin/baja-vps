@@ -31,6 +31,13 @@ def main(argv):
         return compose(scenario, rest)
 
     cmd, args = argv[0], argv[1:]
+    if cmd == "run" and "hash-password" in args:
+        # `caddy hash-password` reads the password from stdin. Logged, so a
+        # test can compare it with what the person was told.
+        with open(os.environ["FAKE_LOG"], "a") as f:
+            f.write(json.dumps(["hashed", sys.stdin.read()]) + "\n")
+        print(scenario.get("password_hash", "$2a$14$fake/hash.made.by.the.tests"))
+        return 0
     if cmd == "run" and "tar" in args:
         sys.stdout.write(scenario.get("instances_tgz", "TGZ-fake"))
         return 0

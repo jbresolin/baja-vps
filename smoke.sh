@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke test for the base stack. Run on the VPS after any change:
+# Smoke test for the base stack. Run on the server after any change:
 #   sudo ./smoke.sh
 # Prints one PASS/FAIL line per check and exits non-zero if any failed.
 # Read-only: it changes nothing. README §10.
@@ -125,8 +125,12 @@ check_evolution_api() {
 	state="$(grep -o '"state":"[a-z]*"' <<<"$body" | head -n1 | cut -d'"' -f4)"
 	if [ "$state" = open ]; then
 		pass "evolution instance $EVOLUTION_INSTANCE: open"
+	elif grep -q 'instance does not exist' <<<"$body"; then
+		fail "evolution instance $EVOLUTION_INSTANCE: not created yet (INSTALL.md step 6)"
+	elif [ -n "$state" ]; then
+		fail "evolution instance $EVOLUTION_INSTANCE: $state (not connected to WhatsApp; never paired? INSTALL.md step 6)"
 	else
-		fail "evolution instance $EVOLUTION_INSTANCE: ${state:-no state} (response: ${body:0:200})"
+		fail "evolution instance $EVOLUTION_INSTANCE: no state (response: ${body:0:200})"
 	fi
 }
 
@@ -172,9 +176,9 @@ check_webhook_points_at_gateway() {
 	# secret header, which must not end up on a terminal or in a journal.
 	url="$(grep -o '"url":[[:space:]]*"[^"]*"' <<<"$body" | head -n1 | cut -d'"' -f4)"
 	if ! grep -q '"enabled":[[:space:]]*true' <<<"$body"; then
-		fail "evolution webhook: not enabled (url: ${url:-none}; ./setup.sh --point-webhook-at-gateway, README §7.2)"
+		fail "evolution webhook: not enabled (url: ${url:-none}; ./setup.sh --point-webhook-at-gateway)"
 	elif [ "$url" != "$GATEWAY_WEBHOOK_URL" ]; then
-		fail "evolution webhook: does not point at the gateway (url: ${url:-none}; ./setup.sh --point-webhook-at-gateway, README §7.2)"
+		fail "evolution webhook: does not point at the gateway (url: ${url:-none}; ./setup.sh --point-webhook-at-gateway)"
 	else
 		pass "evolution webhook: enabled, $GATEWAY_WEBHOOK_URL"
 	fi
