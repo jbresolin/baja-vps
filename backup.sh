@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Back up the Evolution WhatsApp session: the same three stores the
-# migration copies (README §4), taken from the running stack.
+# Back up the WhatsApp session (Evolution's three stores) and the WhatsApp
+# gateway's database, from the running stack.
 #
 #   evolution.dump           Postgres, pg_dump custom format (creds, instance, webhook)
 #   evolution.rdb            Redis snapshot (every other Signal key)
 #   evolution_instances.tgz  the /evolution/instances volume
+#   gateway.sqlite3          the gateway: which service each person talks to,
+#                            service states, delivery log
 #   SHA256SUMS
 #
 # Each run writes $BACKUP_DIR/evolution-<UTC timestamp>/. It is built in a
@@ -18,6 +20,12 @@ STACK_DIR="${STACK_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
 # shellcheck source=lib/common.sh
 . "$STACK_DIR/lib/common.sh"
 
+# Overridable for tests only, as in setup.sh.
+GATEWAY_DIR="${GATEWAY_DIR:-/srv/whatsapp-gateway}"
+GATEWAY_UID="${GATEWAY_UID:-10002}"
+GATEWAY_GID="${GATEWAY_GID:-10002}"
+
+GATEWAY_DATABASE="$GATEWAY_DIR/data/gateway.sqlite3"
 INSTANCES_VOLUME=baja_evolution_instances
 HELPER_IMAGE=alpine:3.22
 
@@ -41,6 +49,18 @@ snapshot_redis() {
 # while Evolution is stopped.
 archive_instances() {
 	docker run --rm -v "$INSTANCES_VOLUME:/src:ro" "$HELPER_IMAGE" tar -C /src -czf - . >"$1"
+}
+
+# SQLite's own online backup, with the host's python3, so it needs neither the
+# gateway's container nor its image. Runs as the gateway's user: why is in
+# lib/copy_sqlite.py. The copy arrives on stdout and this shell (root) writes
+# the file.
+copy_gateway_database() {
+	local as_gateway_user=()
+	[ "$(id -u)" -eq "$GATEWAY_UID" ] ||
+		as_gateway_user=(setpriv --reuid "$GATEWAY_UID" --regid "$GATEWAY_GID" --clear-groups)
+	# From /, because that user may not be allowed into the current folder.
+	(cd / && "${as_gateway_user[@]}" python3 - "$GATEWAY_DATABASE") <"$STACK_DIR/lib/copy_sqlite.py" >"$1"
 }
 
 # "20260131T033000Z" -> epoch seconds; empty output if the name is not a stamp.
@@ -103,11 +123,21 @@ main() {
 	log "instances volume -> evolution_instances.tgz"
 	archive_instances "$work/evolution_instances.tgz"
 
-	local f
-	for f in evolution.dump evolution.rdb evolution_instances.tgz; do
+	local f files=(evolution.dump evolution.rdb evolution_instances.tgz)
+	# The gateway creates its database when it first starts. Before that there
+	# is nothing to save, and Evolution's backup must not fail over it.
+	if [ -e "$GATEWAY_DATABASE" ]; then
+		log "whatsapp gateway -> gateway.sqlite3"
+		copy_gateway_database "$work/gateway.sqlite3"
+		files+=(gateway.sqlite3)
+	else
+		log "no $GATEWAY_DATABASE yet (the gateway never started); not in this backup"
+	fi
+
+	for f in "${files[@]}"; do
 		[ -s "$work/$f" ] || die "$f is empty"
 	done
-	(cd "$work" && sha256sum evolution.dump evolution.rdb evolution_instances.tgz >SHA256SUMS)
+	(cd "$work" && sha256sum "${files[@]}" >SHA256SUMS)
 
 	mv "$work" "$final"
 	trap - EXIT

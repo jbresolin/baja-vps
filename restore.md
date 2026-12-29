@@ -1,7 +1,10 @@
-# Restoring Evolution from a backup
+# Restoring Evolution and the WhatsApp gateway from a backup
 
-How to put a `backup.sh` backup back into this stack, on the same VPS or on
-a fresh one. It is the migration procedure (README §4.4–§4.7) with the
+How to put a `backup.sh` backup back into this stack, on the same server or on
+a fresh one. Lost only the gateway's file? Steps 0 and 6 are enough.
+
+The Evolution part is worth the work only if the Baja Bot phone is not at
+hand. With the phone, pairing again by QR code (INSTALL.md step 6) is quicker. Steps 1 to 5 are the migration procedure (README §4.4–§4.7) with the
 backup as the source instead of TrueNAS.
 
 > **Golden rule (same as the migration):** never run two Evolutions with the
@@ -18,7 +21,8 @@ daily by the systemd timer, kept 14 days (`BACKUP_KEEP_DAYS`):
 | `evolution.dump` | Postgres (`pg_dump -Fc --no-owner --no-privileges`) | instance row, `Session` (WhatsApp `creds`), instance webhook, saved messages/contacts |
 | `evolution.rdb` | Redis snapshot (all DBs) | every other Signal key (pre-keys, sessions, sender keys) |
 | `evolution_instances.tgz` | `baja_evolution_instances` volume | per-instance files (only used when Redis is off) |
-| `SHA256SUMS` | | checksums of the three |
+| `gateway.sqlite3` | the WhatsApp gateway's database | which service each person talks to, service states, delivery log. Missing if the gateway had never started |
+| `SHA256SUMS` | | checksums of the files above |
 
 These files contain the WhatsApp private keys. Treat them like a password.
 Directories starting with `.` are incomplete runs; never restore from one.
@@ -31,19 +35,21 @@ restoring.
 
 ## 0. Choose the backup and load the environment
 
-As root on the VPS:
+As root on the server:
 
 ```bash
 cd /opt/baja-vps
 set -a; . ./.env; set +a
 ls -1 "$BACKUP_DIR"
 B="$BACKUP_DIR/evolution-<timestamp>"      # pick one
-(cd "$B" && sha256sum -c SHA256SUMS)       # all three must say OK
+(cd "$B" && sha256sum -c SHA256SUMS)       # every file must say OK
 ```
 
-On a fresh VPS, first do README §1–§3 (prep, `setup.sh`, `.env` with the
-**same** `EVOLUTION_*` values as the old one), copy the backup directory to
-the new box (`scp -r`), and set `B` to where it landed.
+On a fresh server, first do INSTALL.md steps 1 to 4 (the generated `.env` keeps
+the names the backup needs; its new secrets do not matter), copy the backup
+directory over (`scp -r`), and set `B` to where it landed. Never while another
+server still runs with the same session. After step 5, run `./setup.sh
+--point-webhook-at-gateway`: the webhook in the backup holds the old secret.
 
 ## 1. Stop Evolution
 
@@ -135,7 +141,37 @@ dump too; check it still points where it should (README §7):
 curl -sS -H "apikey: $EVOLUTION_API_KEY" "http://$TAILSCALE_IP:8081/webhook/find/$EVOLUTION_INSTANCE" ; echo
 ```
 
-## 6. Afterwards
+## 6. The WhatsApp gateway's database
+
+This brings back which service each person talks to (Bajabot or the video
+pipeline). Without it everybody is on the default service again. The gateway
+must be stopped, and the old database's `-wal` and `-shm` files must go with
+it: SQLite would apply them to the restored one. The block keeps the old files
+in a folder beside it.
+
+```bash
+cd /opt/baja-vps
+D=/srv/whatsapp-gateway/data
+docker compose stop whatsapp-gateway
+mkdir -p -m 700 "$D/before-restore"
+mv "$D"/gateway.sqlite3* "$D/before-restore/"
+install -m 600 "$B/gateway.sqlite3" "$D/gateway.sqlite3"
+chown 10002:10002 "$D/gateway.sqlite3"
+docker compose start whatsapp-gateway
+sleep 5
+docker compose logs --tail 5 whatsapp-gateway
+curl -sS "http://$TAILSCALE_IP:8082/status"; echo
+```
+
+The log must show `gateway_started`, and `/status` the services with their
+states. The video pipeline's state is the one of the backup's day; if that is
+wrong now, its `up.sh` or `down.sh` sets it right. When all is well, delete
+`/srv/whatsapp-gateway/data/before-restore`.
+
+On a fresh server Bajabot is not in `config.yaml` yet. The assignments are
+kept meanwhile, and count again once Bajabot's runbook, step 5, is done.
+
+## 7. Afterwards
 
 If you copied a backup to another machine to do this, delete that copy when
 done: it holds the session keys.

@@ -1,5 +1,6 @@
 """backup.sh: the backup set, atomic completion, and 14-day retention."""
 import hashlib
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from harness import ScriptTestCase
@@ -71,6 +72,52 @@ class BackupTest(ScriptTestCase):
         result = self.run_backup()
         self.assertFailed(result)
         self.assertIn("evolution.dump is empty", result.stderr)
+        self.assertFalse((self.backup_dir / f"evolution-{STAMP}").exists())
+
+    # --- The WhatsApp gateway's database: a real SQLite file in these tests ---
+
+    def start_gateway_database(self):
+        """A database like the running gateway's: open, with its newest row
+        still in the "-wal" file beside it and not yet in the main file."""
+        data = self.gateway_dir / "data"
+        data.mkdir(parents=True)
+        connection = sqlite3.connect(data / "gateway.sqlite3")
+        self.addCleanup(connection.close)
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute("PRAGMA wal_autocheckpoint=0")
+        connection.execute("CREATE TABLE contact_assignments (phone TEXT, service TEXT)")
+        connection.execute("INSERT INTO contact_assignments VALUES ('5511999999999', 'bajabot')")
+        connection.commit()
+        return data
+
+    def test_saves_the_gateway_database_while_the_gateway_is_using_it(self):
+        self.start_gateway_database()
+        self.assertSucceeded(self.run_backup())
+
+        out = self.backup_dir / f"evolution-{STAMP}"
+        copy = sqlite3.connect(out / "gateway.sqlite3")
+        self.addCleanup(copy.close)
+        # A plain copy of the file would have missed this row.
+        self.assertEqual(copy.execute("SELECT * FROM contact_assignments").fetchall(),
+                         [("5511999999999", "bajabot")])
+        self.assertIn("  gateway.sqlite3\n", (out / "SHA256SUMS").read_text())
+
+    def test_backup_works_before_the_gateway_ever_started(self):
+        # No database yet: Evolution is saved all the same, the log says what
+        # is missing, and no empty database is left where the gateway will look.
+        result = self.run_backup()
+        self.assertSucceeded(result)
+        self.assertIn("the gateway never started", result.stdout)
+        self.assertFalse((self.backup_dir / f"evolution-{STAMP}" / "gateway.sqlite3").exists())
+        self.assertFalse((self.gateway_dir / "data" / "gateway.sqlite3").exists())
+
+    def test_a_damaged_gateway_database_fails_the_backup(self):
+        data = self.gateway_dir / "data"
+        data.mkdir(parents=True)
+        (data / "gateway.sqlite3").write_text("this is not a database, but it is a file of some length" * 20)
+        result = self.run_backup()
+        self.assertFailed(result)
+        self.assertIn("file is not a database", result.stderr)
         self.assertFalse((self.backup_dir / f"evolution-{STAMP}").exists())
 
     def test_rejects_bad_retention(self):
