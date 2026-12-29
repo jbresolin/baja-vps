@@ -34,8 +34,8 @@ Copy-paste runbook. You run every command yourself, as root on the VPS
             │ 80/443   │                        :8081 │  :8082 │   │ :8080 (pipeline stack's own Caddy)
    ┌────────▼──────────▼────────── VPS ───────────────▼────────▼───▼────┐
    │  caddy  (publishes 80/443 and TAILSCALE_IP:8081, :8082)             │
-   │   ├─ conf.d/staging.caddy  {BAJA_DOMAIN} + 6 subdomains,           │
-   │   │   Cloudflare-only      {FORMULA_DOMAIN} ──────► baja-nginx:80  │
+   │   ├─ conf.d/staging.caddy  {BAJA_DOMAIN} + 7 subdomains,           │
+   │   │   Cloudflare-only      {FORMULA_DOMAIN} + 1 ──► baja-nginx:80  │
    │   ├─ conf.d/pipeline.caddy  (open, grey-cloud) ───► orchestrator   │
    │   ├─ http://:8081 (TAILSCALE_IP only) ───────────► evolution:8080  │
    │   └─ http://:8082 (TAILSCALE_IP only, status/admin) ► whatsapp-gateway:8080
@@ -665,15 +665,16 @@ starts the new one.
 templates define (`server_name` in `baja-infra/nginx/templates/`), and
 proxies them to `baja-nginx:80`:
 
-`BAJA_DOMAIN`, `api.`, `certificado.`, `fila.`, `juiz.`, `resultados.`,
-`forum.` + `BAJA_DOMAIN`, and `FORMULA_DOMAIN` (a whole hostname). Eight in
-all.
+`BAJA_DOMAIN`, `app.`, `api.`, `certificado.`, `fila.`, `juiz.`, `resultados.`,
+`forum.` + `BAJA_DOMAIN`, `FORMULA_DOMAIN` (a whole hostname) and
+`resultados.` + `FORMULA_DOMAIN` (must equal `FORMULA_RESULTS_DOMAIN` in the
+staging stack's `.env`). Ten in all.
 
 No `www.`: no template has a `server_name` for it (it appears only in
 `API_CORS_ORIGINS`). If the scoring repo adds one, add it to `staging.caddy`
 and `smoke.sh` too.
 
-All eight are **Cloudflare-proxied and Cloudflare-only** (§5.3). Caddy
+All ten are **Cloudflare-proxied and Cloudflare-only** (§5.3). Caddy
 terminates TLS; nginx sees plain HTTP. If `baja-nginx` is down, those
 hostnames answer 502. That is accepted: nothing here depends on staging.
 
@@ -822,7 +823,7 @@ its environment changed, and reloads. If Caddy rejects the file, it removes
 it again and the old config stays active. It refuses to run without real
 `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_API_TOKEN_FORMULA`: Caddy rejects a DNS provider without a usable token,
 and a rejected file would stop Caddy, Evolution's route included, at its next
-restart. Caddy then requests certificates for the eight hostnames over DNS-01
+restart. Caddy then requests certificates for the ten hostnames over DNS-01
 (`docker compose logs -f caddy | grep -i acme`).
 
 Check with `./smoke.sh` (§10): 403 for every hostname straight to the
@@ -1205,7 +1206,7 @@ Read-only. One `PASS`/`FAIL` line per check, exit code 1 if anything failed:
 * Evolution's instance webhook is enabled and points at
   `http://whatsapp-gateway:8080/evolution/webhook`. This line fails while
   the pipeline runs in its old direct mode (§7.2);
-* if the staging vhosts are enabled, for each of the eight hostnames:
+* if the staging vhosts are enabled, for each of the ten hostnames:
   * **straight to this origin** (`curl --resolve …:443:127.0.0.1`; the peer
     Caddy sees is the Docker gateway, not Cloudflare): must be **403**,
     whether or not `baja-nginx` runs. Anything else means the gate is open;

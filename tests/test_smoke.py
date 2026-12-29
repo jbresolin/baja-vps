@@ -39,9 +39,9 @@ def curl_rule(scenario, url_part):
     """The scenario's curl rule whose "url" contains `url_part` (to change its answer)."""
     return next(rule for rule in scenario["curl"] if url_part in rule["url"])
 STAGING_HOSTS = [
-    "staging.test", "api.staging.test", "certificado.staging.test", "fila.staging.test",
+    "staging.test", "app.staging.test", "api.staging.test", "certificado.staging.test", "fila.staging.test",
     "juiz.staging.test", "resultados.staging.test",
-    "forum.staging.test", "forum.formula.test",
+    "forum.staging.test", "forum.formula.test", "resultados.forum.formula.test",
 ]
 
 
