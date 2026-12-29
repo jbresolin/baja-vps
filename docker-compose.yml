@@ -73,6 +73,10 @@ services:
       # Used by conf.d/staging.caddy. Harmless while that file is not installed.
       BAJA_DOMAIN: ${BAJA_DOMAIN:-}
       FORMULA_DOMAIN: ${FORMULA_DOMAIN:-}
+      # Our own reverse proxy in front of this one, if any (Caddyfile,
+      # listener_wrappers). The default is this container itself, which never
+      # opens connections to its own sites, so it means "nobody".
+      FRONT_PROXY_IPS: ${FRONT_PROXY_IPS:-127.0.0.1/32}
       # DNS-01 for the staging vhosts. Read at runtime ({env.*}), only by
       # staging.caddy; setup.sh --enable-staging refuses to run without them.
       # One token per zone: the Baja and Formula zones are in different
