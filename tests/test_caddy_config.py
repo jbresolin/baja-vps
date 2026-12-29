@@ -60,6 +60,36 @@ class CaddyFilesTest(ScriptTestCase):
         self.assertRegex(caddyfile, r"\n\t\ttrusted_proxies static \{\$CLOUDFLARE_IPS\}\n")
         self.assertRegex(staging, r"\n\t@staging_cloudflare remote_ip \{\$CLOUDFLARE_IPS\}\n")
 
+    def test_only_our_own_front_proxy_may_say_who_the_visitor_is(self):
+        # Another proxy of ours can stand in front of this Caddy and announce
+        # the real visitor's address at the start of each connection. Whoever
+        # is allowed to do that could also claim to be Cloudflare, which would
+        # open the staging sites to them. So the list of allowed machines must
+        # come from the one setting made for it, and there must be no rule
+        # ("fallback_policy") that accepts the announcement from anyone else.
+        caddyfile = (REPO / "Caddyfile").read_text()
+        self.assertRegex(
+            caddyfile,
+            r"\n\t\t\tproxy_protocol \{\n\t\t\t\tallow \{\$FRONT_PROXY_IPS\}\n\t\t\t\}\n",
+        )
+        self.assertNotIn("fallback_policy", caddyfile)
+
+    def test_the_visitor_announcement_is_read_before_the_encryption(self):
+        # The announcement comes in plain text, before the encrypted part of
+        # the connection. If Caddy started the encryption first, it would
+        # stumble over it and every visit through the front proxy would fail.
+        caddyfile = (REPO / "Caddyfile").read_text()
+        wrappers = caddyfile.split("listener_wrappers {", 1)[1].split("trusted_proxies", 1)[0]
+        words = [line.strip() for line in wrappers.splitlines()]
+        self.assertLess(words.index("proxy_protocol {"), words.index("tls"))
+
+    def test_without_a_front_proxy_nobody_is_believed(self):
+        # Most installations have no front proxy and leave the setting empty.
+        # An empty list would be an error in the Caddyfile, so the compose
+        # file fills in the container's own address, which never visits.
+        compose = (REPO / "docker-compose.yml").read_text()
+        self.assertIn("FRONT_PROXY_IPS: ${FRONT_PROXY_IPS:-127.0.0.1/32}", compose)
+
     def test_dns01_and_gate_stay_out_of_the_global_options(self):
         caddyfile = (REPO / "Caddyfile").read_text()
         self.assertNotRegex(caddyfile, r"(?m)^\s*acme_dns\b")

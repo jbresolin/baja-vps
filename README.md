@@ -828,6 +828,16 @@ again to install the updated file.
    site too, since it is per listener. It is harmless: a direct visitor is
    never a Cloudflare address, so Caddy uses the TCP peer as the client, and
    a `CF-Connecting-IP` it sends is ignored.
+
+   **Behind a front proxy.** When this machine doesn't own the public ports
+   80/443 (the VM on the relay box), a grey-cloud site reaches it through that
+   box's Caddy. Set `FRONT_PROXY_IPS=<its address>/32` in `.env` and run
+   `docker compose up -d caddy`. The box's site block needs three things:
+   `proxy_protocol v2` (tells us who the visitor is), `header_up Host {host}`
+   (Caddy 2.11 otherwise replaces it when it forwards over HTTPS) and
+   `/.well-known/acme-challenge/*` on port 80 passed on to us, so this Caddy
+   can still renew its own certificate. The Cloudflare-proxied staging sites
+   don't use this: Cloudflare connects to this machine directly.
 4. **Validate, then reload** (this works for `conf.d/` files; a change to
    the base `Caddyfile` itself needs `docker compose up -d --force-recreate
    caddy`, see §3):

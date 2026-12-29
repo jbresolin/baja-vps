@@ -28,6 +28,26 @@
 	# pipeline's grey-cloud hostname, keeps the default HTTP-01/TLS-ALPN.
 
 	servers {
+		# A site can also arrive through another reverse proxy of ours, which
+		# holds the public ports 80/443 (README §6, "Behind a front proxy").
+		# That proxy starts each connection with a PROXY protocol header
+		# naming the real visitor; from then on Caddy treats the visitor as
+		# the TCP peer, so logs, X-Forwarded-For and remote_ip are right
+		# without any change in the site files.
+		#
+		# Only the addresses in FRONT_PROXY_IPS (.env) are believed. A header
+		# from anyone else is read past and ignored, so nobody can pretend to
+		# be a Cloudflare address and pass staging's gate. The header is
+		# optional even for those addresses.
+		#
+		# `tls` must come second: the header is sent before the encryption.
+		listener_wrappers {
+			proxy_protocol {
+				allow {$FRONT_PROXY_IPS}
+			}
+			tls
+		}
+
 		# Cloudflare proxies the staging domains (README §5.3). For requests
 		# that arrive FROM a Cloudflare range, Caddy takes the client IP from
 		# CF-Connecting-IP; from anywhere else, the TCP peer is the client and
