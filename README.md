@@ -5,8 +5,8 @@ from start to end. This page explains the pieces and is for everything after.
 
 The **always-on** layer of the Baja staging server, since December 2026 a VM
 on João's own backup machine (Ubuntu 26.04, 4 CPUs, 8 GB of memory, 77 GB of
-disk). It is behind a router: the VM is `10.7.50.10`, the internet sees
-`38.56.242.13`. This stack owns the ports, TLS and the Baja Bot WhatsApp
+disk). The VM is `10.7.50.10`; the internet reaches it at `38.56.242.13`,
+through João's box (§1.5). This stack owns the sites, TLS and the Baja Bot WhatsApp
 account (Evolution, and the WhatsApp gateway that passes its messages on).
 Everything else plugs into it:
 
@@ -157,31 +157,41 @@ publishes (80/443 public; 8081 and 8082 on the Tailscale IP only; the
 pipeline stack adds 8080 on the Tailscale IP while it runs). ufw closes
 everything else on the host.
 
-### 1.5 The router in front
+### 1.5 The box and the router in front
 
-It forwards 80/tcp, 443/tcp and 443/udp of `38.56.242.13` to `10.7.50.10` and
-nothing else. It must **not** rewrite the source address (masquerade, SNAT).
+`38.56.242.13` is shared. Its ports 80 and 443 belong to João's backup machine
+(`10.7.1.116`, "the box"), which serves other sites too, so visitors reach this
+VM in one of two ways:
+
+* **Through the box's Caddy**: the grey-cloud sites (Bajabot, the pipeline).
+  It forwards each one to `10.7.50.10` and announces the visitor's address
+  with the PROXY protocol. Only `FRONT_PROXY_IPS` (`.env`) is believed (§6).
+* **Straight from Cloudflare**: the staging sites, once they are here. An
+  Origin Rule sends them to port 8443, which the router forwards to this VM's
+  443. The router must not rewrite the source address (masquerade, SNAT).
+
 Everything that looks at a visitor's address depends on that:
 
-| Who looks | If every visitor looked like the router (`10.7.50.1`) |
+| Who looks | If every visitor looked like the box or the router |
 | --- | --- |
-| The staging gate (§5.3) | refuses everybody with 403: the router is not Cloudflare |
+| The staging gate (§5.3) | refuses everybody with 403: neither is Cloudflare |
 | Bajabot's sign-in | one shared limit of password attempts: an attacker locks João out |
 | The pipeline's `/enroll` limit | shared by everyone too |
 
-Do not "fix" that by trusting the router's address anywhere: the visitor's
-address is already lost, and trusting it would let anybody claim any address.
-INSTALL.md step 9 has the test for a machine without sites. With a site up,
-ask for a page from a phone on mobile data and look at what Caddy saw; it must
-be the phone's public address:
+**Never point the router's 80/443 at this VM**: that takes the box's sites
+offline. And never add an address to `FRONT_PROXY_IPS` that isn't a proxy we
+control: whoever is listed there can claim to be any visitor.
+
+With a site up, ask for a page from a phone on mobile data and look at what
+Caddy saw; it must be the phone's public address:
 
 ```bash
 docker logs --since 2m caddy 2>&1 | grep -o '"remote_ip": *"[^"]*"' | sort | uniq -c
 ```
 
-Requests that the server makes to its own public address go out to the router
-and back in. Not every router allows that ("hairpin NAT"), so check public
-addresses from another network, not from here.
+The server can't reach its own public address: the router lets it talk to the
+internet only, not to the box. Check public addresses from another network, not
+from here.
 
 ---
 
@@ -1131,9 +1141,10 @@ docker logs --since 2m baja-nginx | grep baja-smoke=manual   # on the box: first
 | Staging hostnames: redirect loop | nginx runs `LISTEN_MODE=listen-tls` (§5.1), or Cloudflare SSL mode is *Flexible* (§5.3) |
 | Cloudflare 525/526 | Caddy has no valid certificate yet: `docker compose logs caddy \| grep -i acme`. DNS-01 errors: token missing/wrong scope (`Zone:DNS:Edit` + `Zone:Zone:Read` on both zones), or `expected 1 zone` (the zone isn't in that Cloudflare account); §5.3 |
 | `smoke.sh`: `caddy lacks dns.providers.cloudflare` | Caddy runs the stock image: `docker compose build caddy && docker compose up -d caddy` (§3) |
-| Every visitor has the same IP in Caddy's log | `10.7.50.1`: the router masquerades (§1.5) |
+| Every visitor has the same IP in Caddy's log | `10.7.1.116`: `FRONT_PROXY_IPS` isn't set (§1.5, INSTALL.md step 9). `10.7.50.1`: the router masquerades (§1.5) |
 | Every staging visitor has the same IP in nginx's log, but not in Caddy's | nginx does not run `LISTEN_MODE=listen-proxied` (§5.2) |
-| Nothing from the internet arrives, the tailnet works | The router does not forward 80/443: INSTALL.md step 9 |
+| Nothing from the internet arrives, the tailnet works | The box has no block for that site (§1.5) |
+| 502 on a site that goes through the box | `FRONT_PROXY_IPS` missing here, or no certificate yet: `docker logs caddy \| grep -iE 'obtained\|error'` |
 | Evolution unreachable on 8081 from a tailnet device | `ufw allow in on tailscale0` missing; the tailnet's policy doesn't let you reach `baja-staging-vm` on 8081, or the machine is not shared with your tailnet (INSTALL.md step 2); `docker port caddy` doesn't show `TAILSCALE_IP:8081` |
 | Evolution instance not `open` | §4.8, "If the state is not open" |
 | `whatsapp-gateway` keeps restarting | `docker compose logs --tail 30 whatsapp-gateway`: it prints `whatsapp-gateway cannot start:` and every problem. Usual ones: a `REPLACE_ME` left in `/srv/whatsapp-gateway/config/config.yaml`, `GATEWAY_WEBHOOK_SECRET` / `GATEWAY_ADMIN_TOKEN` missing in `.env`, the config not readable by uid 10002 (`./setup.sh` again) |

@@ -8,8 +8,9 @@ Everything runs on the VM as root (`sudo -i`), unless a step names another
 place. The reasons behind each piece are in [README.md](README.md).
 
 The machine: `baja-teste1`, a VM on João's backup machine. Ubuntu 26.04, 4
-CPUs, 8 GB. Its own address is `10.7.50.10`; the internet reaches it through
-a router with the fixed address `38.56.242.13`.
+CPUs, 8 GB. Its own address is `10.7.50.10`. The fixed public address
+`38.56.242.13` is shared: its ports 80 and 443 belong to João's backup machine
+(`10.7.1.116`, "the box"), whose own Caddy passes this VM's sites on (step 9).
 
 ## What you need at hand
 
@@ -330,37 +331,28 @@ systemctl list-timers baja-evolution-backup.timer --no-pager
 The backups are on the disk they protect. `.env` and
 `/srv/whatsapp-gateway/config/config.yaml` are not in them (README §8).
 
-## 9. The router must keep the visitor's address
+## 9. Let the box say who the visitor is
 
-The scoring app's staging sites admit only Cloudflare's addresses, and
-Bajabot's sign-in counts wrong passwords per address. Both need the router to
-change only the *destination* of a connection. If it also puts its own address
-as the *source* (called masquerade, SNAT or "NAT loopback for all"), every
-visitor looks like `10.7.50.1`, the staging sites refuse everybody, and one
-attacker locks everybody out of the sign-in page.
-
-What the router must do:
-
-* forward 80/tcp, 443/tcp and 443/udp from `38.56.242.13` to `10.7.50.10`,
-  same ports, **without** masquerading the source;
-* forward nothing else to the VM: not 22, 8081 or 8082.
-
-**The test.** On a phone, with **Wi-Fi off**, open <https://api.ipify.org> and
-note the address. Start this on the VM, then open `http://38.56.242.13/` on
-the phone within a minute. The page fails to load, which is expected: no site
-exists yet.
+Ports 80 and 443 of `38.56.242.13` go to the box, which also serves other
+sites. **Never point them at this VM on the router: it would take those sites
+offline.** The box's Caddy has one block per site of ours and forwards it to
+`10.7.50.10`. Without the setting below, every visitor would look like the box,
+and one attacker would lock everybody out of Bajabot's sign-in page.
 
 ```bash
-timeout 60 tcpdump -n -i ens2 -c 3 'tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn and (dst port 80 or dst port 443)'
+cd /opt/baja-vps
+grep -q '^FRONT_PROXY_IPS=' .env || echo 'FRONT_PROXY_IPS=' >> .env
+sed -i 's|^FRONT_PROXY_IPS=.*|FRONT_PROXY_IPS=10.7.1.116/32|' .env
+docker compose up -d --wait caddy
+docker compose exec -T caddy printenv FRONT_PROXY_IPS
 ```
 
-**You should see** lines like `IP 203.0.113.7.51234 > 10.7.50.10.80: Flags
-[S]`, where the first address is **the phone's**. (Lines from other addresses
-are the internet's usual scanners.)
+**You should see** `10.7.1.116/32`.
 
-* The first address is always `10.7.50.1`: the router masquerades. Fix that
-  rule before putting any site here.
-* Nothing at all: ports 80 and 443 do not reach the VM.
+A new site needs its block on the box first (João's runbook has it), then its
+file here: this Caddy gets its certificate through the box's port 80. No site
+exists yet, so the real test comes with the first one: Bajabot's *Access* page
+must show the visitor's own address, not `10.7.1.116` and not `10.201.0.x`.
 
 ## 10. Restart test
 
@@ -379,8 +371,9 @@ systemctl list-timers baja-evolution-backup.timer --no-pager
 ```
 
 **You should see** `all checks passed`, without having started anything, and
-the timer. Check also that the machine underneath starts this VM when it is
-switched on.
+the timer. That covers restarts of the VM. When the **box** restarts, the VM
+stays off on purpose: its disk is encrypted, and João has to type the
+passphrase there (`sudo unlock-baja-vm`; an e-mail reminds him).
 
 The base stack is done. Next: `docs/runbook.md` of jbresolin/bajabot.
 
@@ -412,4 +405,5 @@ They stay on KingHost and **disabled here**: do not run `./setup.sh
 --enable-staging` before they move. Then: the scoring stack first (README
 §5.1), `BAJA_DOMAIN`, `FORMULA_DOMAIN` and the two Cloudflare tokens in
 `.env`, `./setup.sh --enable-staging`, and the DNS records (proxied) changed to
-`38.56.242.13`. README §5 has the details.
+`38.56.242.13`, with a Cloudflare Origin Rule to port 8443, which the router
+forwards to this VM's 443. README §5 has the details.

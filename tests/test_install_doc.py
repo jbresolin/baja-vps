@@ -54,7 +54,14 @@ class InstallDocTest(unittest.TestCase):
         self.assertIn("./create-env.sh", step(3))
         self.assertIn("docker compose up -d --wait", step(4))
         self.assertIn("--create-whatsapp-instance", step(6))
-        self.assertIn("tcpdump", step(9))
+        self.assertIn("FRONT_PROXY_IPS=10.7.1.116/32", step(9))
+
+    def test_nobody_is_told_to_take_the_shared_ports(self):
+        # Ports 80 and 443 of the public address belong to another machine,
+        # which serves other sites. An earlier version of this guide asked for
+        # them to be pointed here, which would have taken those sites offline.
+        self.assertIn("Never point them at this VM", step(9))
+        self.assertNotRegex(INSTALL, r"forward 80/tcp")
 
     def test_the_old_evolution_is_gone_before_the_new_one_is_paired(self):
         # Two servers must never hold the same WhatsApp session.
