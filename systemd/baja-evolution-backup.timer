@@ -1,5 +1,5 @@
 # Daily Evolution backup at 03:30 server time.
-# Persistent: a run missed while the VPS was off happens at the next boot.
+# Persistent: a run missed while the server was off happens at the next boot.
 [Unit]
 Description=Daily Evolution backup
 

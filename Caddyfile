@@ -1,9 +1,10 @@
-# Caddy config for the Baja staging VPS (base stack).
+# Caddy config for the Baja staging server (base stack).
 #
 # This file holds only:
 #   - global options (ACME e-mail, which proxies may set the client IP),
 #   - shared snippets for conf.d files,
-#   - ONE site: Evolution API + Manager, tailnet only.
+#   - two tailnet-only sites: Evolution API + Manager (8081) and the
+#     WhatsApp gateway's status and admin routes (8082).
 # Every public site comes from /srv/caddy/conf.d/*.caddy, one file per stack
 # (README §6). This repo installs conf.d/staging.caddy from there.
 #
@@ -36,6 +37,11 @@
 		# This is per listener, so it covers every site on :443, not only
 		# staging. Harmless for grey-cloud sites: their visitors are never
 		# Cloudflare addresses, so it never applies to them.
+		#
+		# The machine is behind a router (NAT), which must pass connections on
+		# with the visitor's address intact (INSTALL.md step 9). Never add the
+		# router or its network here: it does not say who the visitor is, and
+		# anybody's CF-Connecting-IP would then be believed.
 		#
 		# {$CLOUDFLARE_IPS} comes from caddy/cloudflare-ips.env, the same list
 		# staging.caddy's remote_ip gate uses (README §5.3).
@@ -106,5 +112,40 @@ http://:8081 {
 	# Everything else (with an apikey header) goes to the API.
 	handle {
 		reverse_proxy evolution:8080
+	}
+}
+
+# -----------------------------------------------------------------------------
+# WhatsApp gateway: status and admin, tailnet ONLY (same model as 8081).
+#    The gateway answers containers on baja-edge at whatsapp-gateway:8080 and
+#    they never come through here. This listener is for people and for the
+#    scripts on the host: smoke.sh, monitoring, and the pipeline's
+#    up.sh/down.sh, which set their service's state.
+#
+#    Only four paths are let through. Sending messages (/messages/*),
+#    reading the live session (/session) and Evolution's own webhook
+#    (/evolution/webhook) are NOT reachable from the tailnet: 404 here.
+#      /status, /health        no token (no secret in them)
+#      /services/*, /deliveries a request without an Authorization header is
+#                               refused here; the gateway checks the token.
+# -----------------------------------------------------------------------------
+http://:8082 {
+	import access_log
+
+	@gateway_no_token {
+		path /services/* /deliveries
+		header !Authorization
+	}
+	handle @gateway_no_token {
+		respond "Missing Authorization header" 401
+	}
+
+	@gateway_tailnet_routes path /status /health /services/* /deliveries
+	handle @gateway_tailnet_routes {
+		reverse_proxy whatsapp-gateway:8080
+	}
+
+	handle {
+		respond "Not available on the tailnet listener" 404
 	}
 }

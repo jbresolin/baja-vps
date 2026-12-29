@@ -5,7 +5,10 @@ $FAKE_SCENARIO's "curl" list holds rules {"url": substring, "header":
 optional substring of a -H value, "direct": optional bool (true = only
 requests with --resolve, i.e. straight to the origin; false = only without),
 "code": "200", "body": "..."}; the first match answers. No match behaves like a refused connection (code 000, exit 7).
-Calls are logged to $FAKE_LOG like the fake docker.
+Calls are logged to $FAKE_LOG like the fake docker. A request body sent from
+a file (`--data-binary @file`) is logged too, as ["curl-body", <its text>],
+because the script deletes that file afterwards. With `-o <file>` the body
+is written to that file, as real curl does.
 """
 import json
 import os
@@ -21,7 +24,12 @@ def main(argv):
     url = next(a for a in argv if a.startswith("http"))
     headers = [argv[i + 1] for i, a in enumerate(argv) if a == "-H"]
     write_code = "-w" in argv
-    discard_body = "/dev/null" in argv
+    output = argv[argv.index("-o") + 1] if "-o" in argv else None
+    if "--data-binary" in argv:
+        sent_from = argv[argv.index("--data-binary") + 1]
+        if sent_from.startswith("@"):
+            with open(sent_from[1:]) as f, open(os.environ["FAKE_LOG"], "a") as log:
+                log.write(json.dumps(["curl-body", f.read()]) + "\n")
 
     for rule in rules:
         if rule["url"] not in url:
@@ -30,8 +38,11 @@ def main(argv):
             continue
         if "direct" in rule and rule["direct"] != ("--resolve" in argv):
             continue
-        if not discard_body:
+        if output is None:
             sys.stdout.write(rule.get("body", ""))
+        elif output != "/dev/null":
+            with open(output, "w") as f:
+                f.write(rule.get("body", ""))
         if write_code:
             sys.stdout.write(rule["code"])
         return 0

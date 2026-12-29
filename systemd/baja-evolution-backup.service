@@ -1,7 +1,7 @@
-# Evolution session backup (backup.sh). Started by baja-evolution-backup.timer.
+# Evolution session and WhatsApp gateway backup (backup.sh). Started by baja-evolution-backup.timer.
 # Install: README §8. Logs: journalctl -u baja-evolution-backup
 [Unit]
-Description=Back up Evolution (Postgres, Redis, instances volume)
+Description=Back up Evolution (Postgres, Redis, instances volume) and the WhatsApp gateway
 Requires=docker.service
 After=docker.service
 
